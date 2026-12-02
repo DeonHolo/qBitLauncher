@@ -48,14 +48,6 @@ if (-not $Global:IsCompiledExe) {
         [Win32.Shell32]::SetCurrentProcessExplicitAppUserModelID("qBitLauncher.App")
     } catch {}
 
-    # Win32 API for setting form icons properly to avoid taskbar glitches
-    Add-Type -Name User32Icon -Namespace Win32 -MemberDefinition '
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
-    public const int WM_SETICON = 128;
-    public const int ICON_SMALL = 0;
-    public const int ICON_BIG = 1;
-    '
 }
 
 # -------------------------
@@ -85,21 +77,6 @@ try {
 }
 catch {
     Write-LogMessage "Could not load embedded app icon: $($_.Exception.Message)"
-}
-
-# Helper function to set form icon properly (including taskbar)
-function Set-FormIcon {
-    param([System.Windows.Forms.Form]$Form)
-    Set-AppFormAppearance $Form
-    if ($Global:AppIcon) {
-        $Form.Icon = $Global:AppIcon
-        # Also set via SendMessage for proper taskbar display
-        if ("Win32.User32Icon" -as [type]) {
-            $handle = $Form.Handle
-            [Win32.User32Icon]::SendMessage($handle, [Win32.User32Icon]::WM_SETICON, [IntPtr][Win32.User32Icon]::ICON_BIG, $Global:AppIcon.Handle) | Out-Null
-            [Win32.User32Icon]::SendMessage($handle, [Win32.User32Icon]::WM_SETICON, [IntPtr][Win32.User32Icon]::ICON_SMALL, $Global:AppIcon.Handle) | Out-Null
-        }
-    }
 }
 
 # Helper function to apply consistent theme styling to buttons
@@ -149,7 +126,7 @@ function Show-UpdatePrompt {
 
     $colors = $Global:CurrentTheme
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = "Update Available"
     $form.Size = New-Object System.Drawing.Size(400, 220)
@@ -160,7 +137,7 @@ function Show-UpdatePrompt {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     $label = New-Object System.Windows.Forms.Label
     $label.Location = New-Object System.Drawing.Point(20, 20)
@@ -319,7 +296,7 @@ function Show-ThemedMessageBox {
 
     $colors = $Global:CurrentTheme
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = $Title
     $form.Size = New-Object System.Drawing.Size(400, 180)
@@ -330,7 +307,7 @@ function Show-ThemedMessageBox {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     # Icon
     $iconSize = 32
@@ -746,7 +723,7 @@ function Show-QBittorrentExitWaitForm {
     $colors = $Global:CurrentTheme
     $result = @{ Value = "Cancel" }
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = "Waiting for qBittorrent"
     $form.Size = New-Object System.Drawing.Size(540, 265)
@@ -757,7 +734,7 @@ function Show-QBittorrentExitWaitForm {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     $titleLabel = New-Object System.Windows.Forms.Label
     $titleLabel.Location = New-Object System.Drawing.Point(22, 18)
@@ -1404,7 +1381,7 @@ function Show-ExtractionConfirmForm {
         UseExisting       = $false
     }
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = $Title
     $form.Name = 'ExtractionConfirmForm'
@@ -1416,7 +1393,7 @@ function Show-ExtractionConfirmForm {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     # Message label
     $label = New-Object System.Windows.Forms.Label
@@ -1868,7 +1845,7 @@ function Remove-ContextMenu {
 function Show-InstallerGUI {
     $colors = $Global:CurrentTheme
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = "qBitLauncher Setup"
     $form.Size = New-Object System.Drawing.Size(500, 360)
@@ -1878,7 +1855,7 @@ function Show-InstallerGUI {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     $titleLabel = New-Object System.Windows.Forms.Label
     $titleLabel.Text = "Welcome to qBitLauncher"

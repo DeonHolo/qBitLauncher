@@ -1709,6 +1709,12 @@ function New-AppTextField {
     return $surface
 }
 
+function New-LauncherForm {
+    $form = New-Object Windows.Forms.Form
+    if ($Global:AppIcon) { $form.Icon = $Global:AppIcon }
+    return $form
+}
+
 function Set-AppFormAppearance {
     param([Windows.Forms.Form]$Form)
     Initialize-AppPresentation
@@ -1767,7 +1773,7 @@ function Stop-AppWorker {
 function Invoke-ResponsiveTask {
     param([string]$Title, [scriptblock]$Action, [object[]]$Arguments = @(), [string[]]$Functions = @(), [hashtable]$Variables = @{}, [switch]$NoCancel)
     $task = Start-AppWorker -Action $Action -Arguments $Arguments -Functions $Functions -Variables $Variables
-    $form = New-Object Windows.Forms.Form
+    $form = New-LauncherForm
     $form.Text = $Title; $form.ClientSize = New-Object Drawing.Size(480, 145)
     $form.StartPosition = 'CenterParent'; $form.FormBorderStyle = 'FixedDialog'; $form.MaximizeBox = $false
     $form.BackColor = $Global:CurrentTheme.FormBack; $form.ForeColor = $Global:CurrentTheme.TextFore
@@ -1785,7 +1791,7 @@ function Invoke-ResponsiveTask {
     }
     $timer = New-Object Windows.Forms.Timer; $timer.Interval = 75
     $timer.Add_Tick({ $result = Receive-AppWorker $task; if ($result) { $state.Result = $result; $timer.Stop(); $form.Close() } }.GetNewClosure())
-    $form.Add_Shown({ Set-FormIcon $form; $timer.Start() }.GetNewClosure())
+    $form.Add_Shown({ Set-AppFormAppearance $form; $timer.Start() }.GetNewClosure())
     try {
         if ($Global:MainForm -and -not $Global:MainForm.IsDisposed) { [void]$form.ShowDialog($Global:MainForm) } else { [void]$form.ShowDialog() }
         if (-not $state.Result) { throw [OperationCanceledException]::new('Operation cancelled.') }
@@ -1822,7 +1828,7 @@ function Get-InventoryResponsive {
     }
     $scan = Start-FolderScan -RootFolder $Path -ArchivePath $VerifyArchivePath -ListToolPath $listTool
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $form = New-Object Windows.Forms.Form
+    $form = New-LauncherForm
     $form.Name = 'FolderScanForm'; $form.Text = 'Scanning files'; $form.ClientSize = New-Object Drawing.Size(620, 225)
     $form.MinimumSize = New-Object Drawing.Size(520, 260); $form.AutoScaleMode = 'Dpi'; $form.StartPosition = 'CenterParent'; $form.MaximizeBox = $false
     $form.Font = New-Object Drawing.Font('Segoe UI', 10)
@@ -1864,7 +1870,7 @@ function Get-InventoryResponsive {
         else {
             # Progress must not depend on Shown or on title-bar/icon styling.
             # An appearance error used to leave a live scan permanently unpolled.
-            try { & { $ErrorActionPreference = 'Stop'; Set-FormIcon $form } }
+            try { & { $ErrorActionPreference = 'Stop'; Set-AppFormAppearance $form } }
             catch { Write-LogMessage ('Scan window appearance could not be applied: ' + $_.Exception.Message) }
             $form.Tag = 'Ready'
             $timer.Start()
@@ -1895,7 +1901,7 @@ function Get-AllRunnables {
 
 function Show-ArchiveChoice {
     param([IO.FileInfo[]]$Files, [bool]$HasRunnables = $false)
-    $form = New-Object Windows.Forms.Form
+    $form = New-LauncherForm
     $form.Text = 'Choose an archive'; $form.Size = New-Object Drawing.Size(760, 390)
     $form.MinimumSize = New-Object Drawing.Size(560, 300); $form.StartPosition = 'CenterScreen'
     $form.BackColor = $Global:CurrentTheme.FormBack; $form.ForeColor = $Global:CurrentTheme.TextFore; $form.AutoScaleMode = 'Dpi'
@@ -1915,9 +1921,9 @@ function Show-ArchiveChoice {
 }
 
 function Show-CleanupConfirmForm {
-    param([string]$TorrentLabel, [string]$TorrentHash, [string]$SourcePath, [string]$RootFolder, [string]$SelectedPath)
+    param([string]$TorrentLabel, [string]$TorrentHash, [string]$SourcePath, [string]$RootFolder, [string]$SelectedPath, [bool]$TorrentRemoved = $false)
     Initialize-AppPresentation
-    $form = New-Object Windows.Forms.Form
+    $form = New-LauncherForm
     $form.Name = 'CleanupForm'; $form.Text = 'Cleanup'; $form.Size = New-Object Drawing.Size(720, 590)
     $form.MinimumSize = New-Object Drawing.Size(650, 530); $form.AutoScaleMode = 'Dpi'; $form.StartPosition = 'CenterParent'
     $form.Font = New-Object Drawing.Font('Segoe UI', 10)
@@ -1933,10 +1939,16 @@ function Show-CleanupConfirmForm {
     $extracted = New-Object QBitLauncher.ThemedCheckBox; $extracted.Name = 'RemoveExtractedFiles'; $extracted.Text = 'Extracted files'; $extracted.Dock = 'Top'; $extracted.Height = 28
     $extracted.Enabled = [bool]($RootFolder -and (Test-Path -LiteralPath $RootFolder))
     $torrent = New-Object QBitLauncher.ThemedCheckBox; $torrent.Name = 'RemoveTorrentEntry'; $torrent.Text = 'qBittorrent entry'; $torrent.Dock = 'Top'; $torrent.Height = 28
-    $torrent.Enabled = -not [string]::IsNullOrWhiteSpace($TorrentHash)
+    $torrent.Enabled = -not $TorrentRemoved -and -not [string]::IsNullOrWhiteSpace($TorrentHash)
     $tip = New-Object Windows.Forms.ToolTip
+    $torrentDetail = if ($torrent.Enabled) { 'Stop seeding and remove the torrent from qBittorrent.' } elseif ($TorrentRemoved) { 'Entry already removed from qBittorrent.' } else { 'This session has no linked qBittorrent entry.' }
     $row = 0
-    foreach ($option in @(@($source, $(if ($SourcePath) { $SourcePath } else { 'No source location' })), @($extracted, $(if ($RootFolder) { $RootFolder } else { 'No extracted location' })), @($torrent, $(if ($torrent.Enabled) { 'Stop seeding and remove the entry. Files are handled above.' } else { 'Available when opened from qBittorrent.' })))) {
+    $options = @(
+        @($torrent, $torrentDetail),
+        @($source, $(if ($SourcePath) { $SourcePath } else { 'No source location' })),
+        @($extracted, $(if ($RootFolder) { $RootFolder } else { 'No extracted location' }))
+    )
+    foreach ($option in $options) {
         [void]$choices.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent', 33.333)))
         $panel = New-Object Windows.Forms.Panel; $panel.Dock = 'Fill'; $panel.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 8)
         $location = New-Object Windows.Forms.Label; $location.Text = $option[1]; $location.Name = $option[0].Name + 'Location'; $location.Dock = 'Fill'; $location.Padding = New-Object Windows.Forms.Padding(23, 0, 0, 0)
@@ -2031,7 +2043,14 @@ function Show-CleanupConfirmForm {
     $header.Controls.Add($details); $header.Controls.Add($selectAll)
     foreach ($control in @($header, $choices, $preview, $ack, $permanent, $actions)) { $layout.Controls.Add($control, 0, $row); $row++ }
     $form.Controls.Add($layout)
-    $form.Add_Shown({ Set-FormIcon $form; Set-DestructiveButton $confirm; & $renderPreview; $timer.Start(); $source.Focus() | Out-Null; $form.Tag = 'Ready' }.GetNewClosure())
+    $form.Add_Shown({
+        Set-AppFormAppearance $form
+        Set-DestructiveButton $confirm
+        & $renderPreview
+        $timer.Start()
+        if ($torrent.Enabled) { [void]$torrent.Focus() } else { [void]$source.Focus() }
+        $form.Tag = 'Ready'
+    }.GetNewClosure())
     try { if ($Global:MainForm) { [void]$form.ShowDialog($Global:MainForm) } else { [void]$form.ShowDialog() }; return $state.Result }
     finally { $timer.Stop(); $timer.Dispose(); Stop-AppWorker $state.Task; $tip.Dispose(); $form.Dispose() }
 }
@@ -2064,12 +2083,14 @@ function Invoke-CleanupSelection {
         }
         $result.TorrentRemoved = $true
         if ($SessionId) { Set-LauncherSessionTorrentRemoved -Id $SessionId }
-        & $OnMessage 'qBittorrent entry removed'
+        try { & $OnMessage 'qBittorrent entry removed' }
+        catch { Write-LogMessage ('Cleanup progress notification failed: ' + $_.Exception.GetBaseException().Message) }
     }
     if ($local -and $Choice.Plan.Targets.Count) {
         $functions = @('Invoke-CleanupPlan', 'Get-CanonicalPath', 'Test-PathContains', 'Test-CleanupRoot', 'Test-TreeHasReparsePoint')
         $result.LocalResult = Invoke-ResponsiveTask -Title 'Removing selected files' -Action { param($plan, $ack, $permanent) Invoke-CleanupPlan -Plan $plan -AcknowledgeSelectedFiles:$ack -PermanentlyDelete:$permanent } -Arguments @($Choice.Plan, $Choice.Acknowledged, $Choice.Permanent) -Functions $functions -Variables @{ ScriptDir = $Global:ScriptDir } -NoCancel
-        & $OnMessage ("$($result.LocalResult.Deleted.Count) locations removed; method: " + $(if ($Choice.Permanent) { 'permanent' } else { 'Recycle Bin' }))
+        try { & $OnMessage ("$($result.LocalResult.Deleted.Count) locations removed; method: " + $(if ($Choice.Permanent) { 'permanent' } else { 'Recycle Bin' })) }
+        catch { Write-LogMessage ('Cleanup progress notification failed: ' + $_.Exception.GetBaseException().Message) }
     }
     return $result
 }
@@ -2082,8 +2103,8 @@ function Show-ExecutableSelectionForm {
     $colors = $Global:CurrentTheme
     $sourcePath = $filePathFromQB
     $rankedFiles = @($FoundExecutables | Sort-Object @{ Expression = { (Get-RunnableRank $_ $RootFolder).Score }; Descending = $true }, FullName)
-    $state = @{ SelectedPath = ''; LoadingPreference = $false; LastError = ''; IconTask = $null; Icons = @{}; AllFiles = $rankedFiles; Closing = $false; TorrentHash = $TorrentHash }
-    $form = New-Object Windows.Forms.Form; $form.Name = 'ExecutableSelectionForm'; $form.Text = $WindowTitle
+    $selectionState = @{ SelectedPath = ''; LoadingPreference = $false; LastError = ''; IconTask = $null; Icons = @{}; AllFiles = $rankedFiles; Closing = $false; TorrentHash = $TorrentHash; TorrentRemoved = $false }
+    $form = New-LauncherForm; $form.Name = 'ExecutableSelectionForm'; $form.Text = $WindowTitle
     $form.Size = New-Object Drawing.Size(1000, 620); $form.MinimumSize = New-Object Drawing.Size(780, 500)
     $form.StartPosition = 'CenterScreen'; $form.AutoScaleMode = 'Dpi'; $form.Font = New-Object Drawing.Font('Segoe UI', 10)
     $form.BackColor = $colors.FormBack; $form.ForeColor = $colors.TextFore
@@ -2157,6 +2178,11 @@ function Show-ExecutableSelectionForm {
     [void]$moreMenu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
     $savedSessionsMenu = $moreMenu.Items.Add('Reopen saved session'); $savedSessionsMenu.Name = 'ReopenSavedSessionMenu'
     [void]$savedSessionsMenu.DropDownItems.Add('Loading sessions...')
+    $openSavedSession = {
+        param($sender, $eventArgs)
+        try { Start-LauncherSessionWindow -SessionId ([string]$sender.Tag); & $addLog 'Opened saved session in another window' }
+        catch { Show-ThemedMessageBox -Message $_.Exception.GetBaseException().Message -Title 'Session unavailable' -Icon Warning | Out-Null }
+    }.GetNewClosure()
     $savedSessionsMenu.Add_DropDownOpening({
         Get-UserSettings
         foreach ($oldItem in @($savedSessionsMenu.DropDownItems)) { $oldItem.Dispose() }
@@ -2168,10 +2194,7 @@ function Show-ExecutableSelectionForm {
             if ($entry.Id -eq $SessionId) { continue }
             $item = $savedSessionsMenu.DropDownItems.Add([string]$entry.Name)
             $item.Tag = $entry.Id; $item.ToolTipText = $entry.RootFolder
-            $item.Add_Click({
-                try { Start-LauncherSessionWindow -SessionId ([string]$this.Tag); & $addLog 'Opened saved session in another window' }
-                catch { Show-ThemedMessageBox -Message $_.Exception.GetBaseException().Message -Title 'Session unavailable' -Icon Warning | Out-Null }
-            }.GetNewClosure())
+            $item.Add_Click($openSavedSession)
         }
         if (-not $savedSessionsMenu.DropDownItems.Count) {
             $empty = $savedSessionsMenu.DropDownItems.Add('No other saved sessions yet'); $empty.Enabled = $false
@@ -2192,32 +2215,32 @@ function Show-ExecutableSelectionForm {
     $layoutRow = 0
     foreach ($control in @($header, $filterRow, $split, $launchRow, $buttons, $status)) { $layout.Controls.Add($control, 0, $layoutRow); $layoutRow++ }; $form.Controls.Add($layout)
     $savePreference = {
-        if ($state.SelectedPath -and -not $state.LoadingPreference) {
-            [void](Set-FilePreference -Path $state.SelectedPath -Preference @{ Arguments = $argumentsBox.Text; AsAdmin = [bool]$asAdmin.Checked })
+        if ($selectionState.SelectedPath -and -not $selectionState.LoadingPreference) {
+            [void](Set-FilePreference -Path $selectionState.SelectedPath -Preference @{ Arguments = $argumentsBox.Text; AsAdmin = [bool]$asAdmin.Checked })
         }
     }.GetNewClosure()
     $preferenceTimer = New-Object Windows.Forms.Timer; $preferenceTimer.Interval = 500
     $preferenceTimer.Add_Tick({ $preferenceTimer.Stop(); & $savePreference }.GetNewClosure())
-    $changedPreference = { if (-not $state.LoadingPreference) { $preferenceTimer.Stop(); $preferenceTimer.Start() } }.GetNewClosure()
+    $changedPreference = { if (-not $selectionState.LoadingPreference) { $preferenceTimer.Stop(); $preferenceTimer.Start() } }.GetNewClosure()
     $argumentsBox.Add_TextChanged($changedPreference); $asAdmin.Add_CheckedChanged($changedPreference)
     $asAdmin.Add_CheckedChanged({ $buttonMap.Run.Text = if ($asAdmin.Checked) { '&Run as admin' } else { '&Run' } }.GetNewClosure())
     $list.Add_SelectedIndexChanged({
         if (-not $list.SelectedItems.Count) { return }
         $preferenceTimer.Stop(); & $savePreference
-        $state.SelectedPath = [string]$list.SelectedItems[0].Tag
-        $preference = Get-FilePreference $state.SelectedPath; $state.LoadingPreference = $true
+        $selectionState.SelectedPath = [string]$list.SelectedItems[0].Tag
+        $preference = Get-FilePreference $selectionState.SelectedPath; $selectionState.LoadingPreference = $true
         $argumentsBox.Text = [string]$preference.Arguments
         $asAdmin.Checked = if ($preference.ContainsKey('AsAdmin')) { [bool]$preference.AsAdmin } else { [bool]$Global:UserSettings.DefaultAdmin }
-        $state.LoadingPreference = $false
-        [void](Set-FilePreference -Path $RootFolder -Preference @{ PreferredExecutable = $state.SelectedPath })
+        $selectionState.LoadingPreference = $false
+        [void](Set-FilePreference -Path $RootFolder -Preference @{ PreferredExecutable = $selectionState.SelectedPath })
     }.GetNewClosure())
     $render = {
-        $wanted = $state.SelectedPath
+        $wanted = $selectionState.SelectedPath
         if (-not $wanted) { $wanted = (Get-FilePreference $RootFolder).PreferredExecutable }
         $list.BeginUpdate()
         try {
             $list.Items.Clear(); $shown = 0; $hidden = 0
-            foreach ($file in $state.AllFiles) {
+            foreach ($file in $selectionState.AllFiles) {
                 if (-not [IO.File]::Exists($file.FullName)) { continue }
                 $rank = Get-RunnableRank $file $RootFolder
                 $preference = Get-FilePreference $file.FullName
@@ -2227,7 +2250,7 @@ function Show-ExecutableSelectionForm {
                 if ($rank.Helper -and -not $showAll.Checked) { $hidden++; continue }
                 $item = New-Object Windows.Forms.ListViewItem([string]$labelText); $item.Tag = $file.FullName; $item.ToolTipText = $file.FullName
                 [void]$item.SubItems.Add($file.Name); [void]$item.SubItems.Add($rank.Reason); [void]$item.SubItems.Add($file.DirectoryName)
-                if ($state.Icons.ContainsKey($file.FullName)) { $item.ImageIndex = $state.Icons[$file.FullName] }
+                if ($selectionState.Icons.ContainsKey($file.FullName)) { $item.ImageIndex = $selectionState.Icons[$file.FullName] }
                 [void]$list.Items.Add($item); $shown++
                 if ($file.FullName -eq $wanted) { $item.Selected = $true }
             }
@@ -2246,7 +2269,7 @@ function Show-ExecutableSelectionForm {
             if (-not (Set-FilePreference -Path $item.Tag -Preference @{ Label = $labelValue })) { throw 'The shortcut name could not be saved.' }
             [void]$form.BeginInvoke([Action]({ $item.Text = $labelValue }.GetNewClosure()))
             & $addLog "Shortcut name: $labelValue (original file unchanged)"
-        } catch { $state.LastError = $_.Exception.Message; Show-ThemedMessageBox -Message $state.LastError -Title 'Shortcut name' -Icon Warning | Out-Null }
+        } catch { $selectionState.LastError = $_.Exception.Message; Show-ThemedMessageBox -Message $selectionState.LastError -Title 'Shortcut name' -Icon Warning | Out-Null }
     }.GetNewClosure())
     $editLabel = { if ($list.SelectedItems.Count) { $list.BeginShortcutNameEdit($list.SelectedItems[0]) } }.GetNewClosure()
     $list.Add_DoubleClick($editLabel); $buttonMap.ShortcutLabel.Add_Click($editLabel)
@@ -2266,9 +2289,9 @@ function Show-ExecutableSelectionForm {
             while ($exception) { if ($exception -is [ComponentModel.Win32Exception] -and $exception.NativeErrorCode -eq 1223) { $cancelled = $true }; $exception = $exception.InnerException }
             if ($cancelled -and $asAdmin.Checked) {
                 $retry = Show-ThemedMessageBox -Message 'Administrator launch was cancelled. Run without administrator privileges?' -Title 'Launch cancelled' -Buttons YesNo -Icon Question
-                if ($retry -eq [Windows.Forms.DialogResult]::Yes) { try { & $launch $file $false; & $addLog "Launched without admin: $($file.Name)"; return } catch { $state.LastError = $_.Exception.Message } } else { return }
-            } else { $state.LastError = $_.Exception.Message }
-            & $addLog ('Launch failed: ' + $state.LastError); Show-ThemedMessageBox -Message $state.LastError -Title 'Launch failed' -Icon Error | Out-Null
+                if ($retry -eq [Windows.Forms.DialogResult]::Yes) { try { & $launch $file $false; & $addLog "Launched without admin: $($file.Name)"; return } catch { $selectionState.LastError = $_.Exception.Message } } else { return }
+            } else { $selectionState.LastError = $_.Exception.Message }
+            & $addLog ('Launch failed: ' + $selectionState.LastError); Show-ThemedMessageBox -Message $selectionState.LastError -Title 'Launch failed' -Icon Error | Out-Null
         }
     }.GetNewClosure())
     $buttonMap.Shortcut.Add_Click({
@@ -2283,24 +2306,44 @@ function Show-ExecutableSelectionForm {
             }
             New-WindowsShortcut -ShortcutPath $linkPath -TargetPath $file.FullName -WorkingDirectory $file.DirectoryName -Arguments $argumentsBox.Text
             & $addLog ('Desktop shortcut: ' + [IO.Path]::GetFileNameWithoutExtension($linkPath)); Invoke-ActionSound Success
-        } catch { $state.LastError = $_.Exception.Message; & $addLog ('Shortcut failed: ' + $state.LastError); Show-ThemedMessageBox -Message $state.LastError -Title 'Shortcut failed' -Icon Error | Out-Null }
+        } catch { $selectionState.LastError = $_.Exception.Message; & $addLog ('Shortcut failed: ' + $selectionState.LastError); Show-ThemedMessageBox -Message $selectionState.LastError -Title 'Shortcut failed' -Icon Error | Out-Null }
     }.GetNewClosure())
     $buttonMap.OpenFolder.Add_Click({ $path = if ($list.SelectedItems.Count) { [IO.Path]::GetDirectoryName([string]$list.SelectedItems[0].Tag) } else { $RootFolder }; if (Test-Path -LiteralPath $path) { Start-Process explorer.exe -ArgumentList ('"' + $path + '"') } }.GetNewClosure())
+    # Capture form-local objects here. Recapturing inside a click handler loses
+    # the enclosing closure's variables when another function calls this notifier.
+    $cleanupMessages = {
+        param($message)
+        if ($message -eq 'qBittorrent entry removed') { $selectionState.TorrentHash = ''; $selectionState.TorrentRemoved = $true }
+        & $addLog $message
+    }.GetNewClosure()
     $buttonMap.Cleanup.Add_Click({
         try {
+            if ($SessionId -and -not $selectionState.TorrentRemoved) {
+                Get-UserSettings
+                $savedCleanupSession = Get-LauncherSession -Id $SessionId
+                if ($savedCleanupSession) {
+                    $selectionState.TorrentRemoved = [bool]$savedCleanupSession.TorrentRemoved
+                    if ($selectionState.TorrentRemoved) { $selectionState.TorrentHash = '' }
+                    elseif (-not $selectionState.TorrentHash) { $selectionState.TorrentHash = [string]$savedCleanupSession.TorrentHash }
+                }
+            }
             $selected = if ($list.SelectedItems.Count) { [string]$list.SelectedItems[0].Tag } else { '' }
-            $choice = Show-CleanupConfirmForm -TorrentLabel $TorrentName -TorrentHash $state.TorrentHash -SourcePath $sourcePath -RootFolder $RootFolder -SelectedPath $selected
+            $choice = Show-CleanupConfirmForm -TorrentLabel $TorrentName -TorrentHash $selectionState.TorrentHash -SourcePath $sourcePath -RootFolder $RootFolder -SelectedPath $selected -TorrentRemoved $selectionState.TorrentRemoved
             if (-not $choice) { return }
             if ($choice.Permanent -and $choice.Plan -and $choice.Plan.Targets.Count) {
                 $confirmation = Show-ThemedMessageBox -Message 'Permanently delete the selected files? This cannot be undone.' -Title 'Permanent deletion' -Buttons YesNo -Icon Warning
                 if ($confirmation -ne [Windows.Forms.DialogResult]::Yes) { return }
             }
-            $cleanupMessages = { param($message); if ($message -eq 'qBittorrent entry removed') { $state.TorrentHash = '' }; & $addLog $message }.GetNewClosure()
-            $cleanupResult = Invoke-CleanupSelection -Choice $choice -TorrentHash $state.TorrentHash -OnMessage $cleanupMessages -SessionId $SessionId
-            if ($cleanupResult.TorrentRemoved) { $state.TorrentHash = '' }
-            & $render
+            $cleanupResult = Invoke-CleanupSelection -Choice $choice -TorrentHash $selectionState.TorrentHash -OnMessage $cleanupMessages -SessionId $SessionId
+            if ($cleanupResult.TorrentRemoved) { $selectionState.TorrentHash = ''; $selectionState.TorrentRemoved = $true }
         } catch [OperationCanceledException] { & $addLog 'Cleanup cancelled' }
-        catch { $state.LastError = $_.Exception.Message; & $addLog ('Cleanup failed: ' + $state.LastError); Show-ThemedMessageBox -Message $state.LastError -Title 'Cleanup' -Icon Error | Out-Null }
+        catch {
+            $selectionState.LastError = $_.Exception.GetBaseException().Message
+            & $addLog ('Cleanup failed: ' + $selectionState.LastError)
+            Show-ThemedMessageBox -Message $selectionState.LastError -Title 'Cleanup' -Icon Error | Out-Null
+        }
+        try { & $render }
+        catch { Write-LogMessage ('Could not refresh the results after cleanup: ' + $_.Exception.GetBaseException().Message) }
     }.GetNewClosure())
     $buttonMap.Settings.Add_Click({
         if (Show-SettingsForm) {
@@ -2313,7 +2356,7 @@ function Show-ExecutableSelectionForm {
         }
     }.GetNewClosure())
     $buttonMap.OpenLog.Add_Click({ Write-LogMessage 'Log opened'; Start-Process -FilePath notepad.exe -ArgumentList ('"' + (Get-AppLogPath) + '"') }.GetNewClosure())
-    $buttonMap.CopyError.Add_Click({ if ($state.LastError) { [Windows.Forms.Clipboard]::SetText((Protect-LogText $state.LastError)); & $addLog 'Error copied' } }.GetNewClosure())
+    $buttonMap.CopyError.Add_Click({ if ($selectionState.LastError) { [Windows.Forms.Clipboard]::SetText((Protect-LogText $selectionState.LastError)); & $addLog 'Error copied' } }.GetNewClosure())
     $buttonMap.Close.Add_Click({ $form.Close() }.GetNewClosure())
     $form.KeyPreview = $true
     $form.Add_KeyDown({ param($sender, $eventArgs)
@@ -2329,26 +2372,26 @@ function Show-ExecutableSelectionForm {
         while ($count -lt 10 -and $queue.TryDequeue([ref]$entry)) {
             if ($entry.Bytes) {
                 $stream = New-Object IO.MemoryStream(, [byte[]]$entry.Bytes)
-                try { $bitmap = [Drawing.Bitmap]::FromStream($stream); try { $imageList.Images.Add($bitmap); $state.Icons[$entry.Path] = $imageList.Images.Count - 1 } finally { $bitmap.Dispose() } } finally { $stream.Dispose() }
-                foreach ($item in $list.Items) { if ($item.Tag -eq $entry.Path) { $item.ImageIndex = $state.Icons[$entry.Path] } }
+                try { $bitmap = [Drawing.Bitmap]::FromStream($stream); try { $imageList.Images.Add($bitmap); $selectionState.Icons[$entry.Path] = $imageList.Images.Count - 1 } finally { $bitmap.Dispose() } } finally { $stream.Dispose() }
+                foreach ($item in $list.Items) { if ($item.Tag -eq $entry.Path) { $item.ImageIndex = $selectionState.Icons[$entry.Path] } }
             }
             $entry = $null; $count++
         }
         if ($count) { $list.Invalidate() }
-        if ($state.IconTask -and $state.IconTask.Handle.IsCompleted -and $queue.IsEmpty) { [void](Receive-AppWorker $state.IconTask); $state.IconTask = $null; $iconTimer.Stop() }
+        if ($selectionState.IconTask -and $selectionState.IconTask.Handle.IsCompleted -and $queue.IsEmpty) { [void](Receive-AppWorker $selectionState.IconTask); $selectionState.IconTask = $null; $iconTimer.Stop() }
     }.GetNewClosure())
     $form.Add_Shown({
-        Set-FormIcon $form; $list.FitColumns(); Set-DestructiveButton $buttonMap.Cleanup; & $render; $search.Focus() | Out-Null; $form.Tag = 'Ready'
+        Set-AppFormAppearance $form; $list.FitColumns(); Set-DestructiveButton $buttonMap.Cleanup; & $render; $search.Focus() | Out-Null; $form.Tag = 'Ready'
         $cache = Join-Path (Get-AppDataDirectory) 'icons'
-        $state.IconTask = Start-AppWorker -Action { param($files, $queue, $cache) Add-Type -AssemblyName System.Drawing; foreach ($file in $files) { $bytes = Get-RunnableIconBytes $file $cache; $queue.Enqueue([pscustomobject]@{ Path = $file.FullName; Bytes = $bytes }) } } -Arguments @($state.AllFiles, $queue, $cache) -Functions @('Get-RunnableIconBytes')
-        $iconTimer.Start(); & $addLog ('Found ' + $state.AllFiles.Count + ' runnable files')
+        $selectionState.IconTask = Start-AppWorker -Action { param($files, $queue, $cache) Add-Type -AssemblyName System.Drawing; foreach ($file in $files) { $bytes = Get-RunnableIconBytes $file $cache; $queue.Enqueue([pscustomobject]@{ Path = $file.FullName; Bytes = $bytes }) } } -Arguments @($selectionState.AllFiles, $queue, $cache) -Functions @('Get-RunnableIconBytes')
+        $iconTimer.Start(); & $addLog ('Found ' + $selectionState.AllFiles.Count + ' runnable files')
     }.GetNewClosure())
     Add-UpdatePolling -Form $form -OnAvailable { param($version) & $addLog "Update available: $version — open Settings to install it" }.GetNewClosure()
     try { [void]$form.ShowDialog() }
     finally {
-        $state.Closing = $true; $preferenceTimer.Stop(); & $savePreference
+        $selectionState.Closing = $true; $preferenceTimer.Stop(); & $savePreference
         if ($form.WindowState -eq 'Normal') { $Global:UserSettings.WindowState = @{ Width = $form.Width; Height = $form.Height; Columns = @($list.Columns | ForEach-Object { $_.Width }) }; [void](Save-UserSettings) }
-        $iconTimer.Stop(); $iconTimer.Dispose(); $preferenceTimer.Dispose(); Stop-AppWorker $state.IconTask
+        $iconTimer.Stop(); $iconTimer.Dispose(); $preferenceTimer.Dispose(); Stop-AppWorker $selectionState.IconTask
         $moreMenu.Dispose(); $context.Dispose(); $tip.Dispose(); $imageList.Dispose(); $form.Dispose(); $Global:MainForm = $null
     }
 }
@@ -2357,7 +2400,7 @@ function Show-SettingsForm {
     param([string]$ConnectionError)
     Get-UserSettings
     Initialize-AppPresentation
-    $form = New-Object Windows.Forms.Form; $form.Name = 'SettingsForm'; $form.Text = "Settings — qBitLauncher $Global:ScriptVersion"
+    $form = New-LauncherForm; $form.Name = 'SettingsForm'; $form.Text = "Settings — qBitLauncher $Global:ScriptVersion"
     $form.Size = New-Object Drawing.Size(700, 615); $form.MinimumSize = New-Object Drawing.Size(560, 545); $form.StartPosition = 'CenterParent'; $form.AutoScaleMode = 'Dpi'
     $form.Font = New-Object Drawing.Font('Segoe UI', 10); $form.BackColor = $Global:CurrentTheme.FormBack; $form.ForeColor = $Global:CurrentTheme.TextFore
     $layout = New-Object Windows.Forms.TableLayoutPanel; $layout.Dock = 'Fill'; $layout.ColumnCount = 2; $layout.RowCount = 11; $layout.Padding = New-Object Windows.Forms.Padding(20)
@@ -2449,7 +2492,7 @@ function Show-SettingsForm {
         $Global:ThemeSelection = $Global:UserSettings.Theme; $Global:CurrentTheme = $Global:Themes[$Global:ThemeSelection]; $state.Saved = $true; $form.Close()
     }.GetNewClosure())
     $cancel.Add_Click({ $form.Close() }.GetNewClosure()); $form.Controls.Add($layout); $form.AcceptButton = $save; $form.CancelButton = $cancel
-    $form.Add_Shown({ Set-FormIcon $form }.GetNewClosure())
+    $form.Add_Shown({ Set-AppFormAppearance $form }.GetNewClosure())
     try { if ($Global:MainForm) { [void]$form.ShowDialog($Global:MainForm) } else { [void]$form.ShowDialog() }; return $state.Saved }
     finally { $timer.Stop(); $timer.Dispose(); if ($state.Check) { Stop-BackgroundUpdateCheck $state.Check }; Stop-AppWorker $state.ApiTask; $form.Dispose() }
 }
@@ -2457,7 +2500,7 @@ function Show-SettingsForm {
 function Show-SetupMenu {
     Get-UserSettings
     $Global:PendingSessionId = $null; $Global:PendingManualFolder = $null
-    $form = New-Object Windows.Forms.Form; $form.Name = 'DashboardForm'; $form.Text = "qBitLauncher $Global:ScriptVersion"
+    $form = New-LauncherForm; $form.Name = 'DashboardForm'; $form.Text = "qBitLauncher $Global:ScriptVersion"
     $form.Size = New-Object Drawing.Size(620, 800); $form.MinimumSize = New-Object Drawing.Size(500, 680); $form.StartPosition = 'CenterScreen'; $form.AutoScaleMode = 'Dpi'
     $form.BackColor = $Global:CurrentTheme.FormBack; $form.ForeColor = $Global:CurrentTheme.TextFore; $form.Font = New-Object Drawing.Font('Segoe UI', 10)
     $layout = New-Object Windows.Forms.TableLayoutPanel; $layout.Dock = 'Fill'; $layout.Padding = New-Object Windows.Forms.Padding(22); $layout.ColumnCount = 1; $layout.RowCount = 15
@@ -2534,7 +2577,7 @@ function Show-SetupMenu {
     }
     $form.Controls.Add($layout); $Global:MainForm = $form
     Add-UpdatePolling -Form $form -OnAvailable { param($version) $desc.Text = "Update $version available — open Settings to install it." }.GetNewClosure()
-    $form.Add_Shown({ Set-FormIcon $form }.GetNewClosure())
+    $form.Add_Shown({ Set-AppFormAppearance $form }.GetNewClosure())
     try { [void]$form.ShowDialog(); if ($Global:PendingSessionId) { return [Windows.Forms.DialogResult]::OK }; return $state.Result } finally { $form.Dispose(); $Global:MainForm = $null }
 }
 
@@ -2577,14 +2620,6 @@ if (-not $Global:IsCompiledExe) {
         [Win32.Shell32]::SetCurrentProcessExplicitAppUserModelID("qBitLauncher.App")
     } catch {}
 
-    # Win32 API for setting form icons properly to avoid taskbar glitches
-    Add-Type -Name User32Icon -Namespace Win32 -MemberDefinition '
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
-    public const int WM_SETICON = 128;
-    public const int ICON_SMALL = 0;
-    public const int ICON_BIG = 1;
-    '
 }
 
 # -------------------------
@@ -2614,21 +2649,6 @@ try {
 }
 catch {
     Write-LogMessage "Could not load embedded app icon: $($_.Exception.Message)"
-}
-
-# Helper function to set form icon properly (including taskbar)
-function Set-FormIcon {
-    param([System.Windows.Forms.Form]$Form)
-    Set-AppFormAppearance $Form
-    if ($Global:AppIcon) {
-        $Form.Icon = $Global:AppIcon
-        # Also set via SendMessage for proper taskbar display
-        if ("Win32.User32Icon" -as [type]) {
-            $handle = $Form.Handle
-            [Win32.User32Icon]::SendMessage($handle, [Win32.User32Icon]::WM_SETICON, [IntPtr][Win32.User32Icon]::ICON_BIG, $Global:AppIcon.Handle) | Out-Null
-            [Win32.User32Icon]::SendMessage($handle, [Win32.User32Icon]::WM_SETICON, [IntPtr][Win32.User32Icon]::ICON_SMALL, $Global:AppIcon.Handle) | Out-Null
-        }
-    }
 }
 
 # Helper function to apply consistent theme styling to buttons
@@ -2678,7 +2698,7 @@ function Show-UpdatePrompt {
 
     $colors = $Global:CurrentTheme
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = "Update Available"
     $form.Size = New-Object System.Drawing.Size(400, 220)
@@ -2689,7 +2709,7 @@ function Show-UpdatePrompt {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     $label = New-Object System.Windows.Forms.Label
     $label.Location = New-Object System.Drawing.Point(20, 20)
@@ -2848,7 +2868,7 @@ function Show-ThemedMessageBox {
 
     $colors = $Global:CurrentTheme
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = $Title
     $form.Size = New-Object System.Drawing.Size(400, 180)
@@ -2859,7 +2879,7 @@ function Show-ThemedMessageBox {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     # Icon
     $iconSize = 32
@@ -3275,7 +3295,7 @@ function Show-QBittorrentExitWaitForm {
     $colors = $Global:CurrentTheme
     $result = @{ Value = "Cancel" }
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = "Waiting for qBittorrent"
     $form.Size = New-Object System.Drawing.Size(540, 265)
@@ -3286,7 +3306,7 @@ function Show-QBittorrentExitWaitForm {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     $titleLabel = New-Object System.Windows.Forms.Label
     $titleLabel.Location = New-Object System.Drawing.Point(22, 18)
@@ -3933,7 +3953,7 @@ function Show-ExtractionConfirmForm {
         UseExisting       = $false
     }
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = $Title
     $form.Name = 'ExtractionConfirmForm'
@@ -3945,7 +3965,7 @@ function Show-ExtractionConfirmForm {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     # Message label
     $label = New-Object System.Windows.Forms.Label
@@ -4397,7 +4417,7 @@ function Remove-ContextMenu {
 function Show-InstallerGUI {
     $colors = $Global:CurrentTheme
 
-    $form = New-Object System.Windows.Forms.Form
+    $form = New-LauncherForm
     $form.AutoScaleMode = "Dpi"
     $form.Text = "qBitLauncher Setup"
     $form.Size = New-Object System.Drawing.Size(500, 360)
@@ -4407,7 +4427,7 @@ function Show-InstallerGUI {
     $form.MinimizeBox = $true
     $form.BackColor = $colors.FormBack
     $form.Font = New-Object System.Drawing.Font("Segoe UI", 10)
-    $form.Add_Shown({ Set-FormIcon -Form $this })
+    $form.Add_Shown({ Set-AppFormAppearance -Form $this })
 
     $titleLabel = New-Object System.Windows.Forms.Label
     $titleLabel.Text = "Welcome to qBitLauncher"

@@ -58,14 +58,13 @@ public static class SessionLaunchProbe {
     Assert-Window $rejected 'An unknown saved session must fail before starting another process.'
 
     # Populate and click the real More submenu in memory, without showing it.
-    $script:opened = New-Object System.Collections.ArrayList; $script:logs = New-Object System.Collections.ArrayList; $script:errors = New-Object System.Collections.ArrayList
+    $script:opened = New-Object System.Collections.ArrayList; $script:errors = New-Object System.Collections.ArrayList
     function Start-LauncherSessionWindow { param($SessionId); [void]$script:opened.Add($SessionId) }
     function Show-ThemedMessageBox { param($Message, $Title, $Icon); [void]$script:errors.Add($Message) }
     $Global:MainForm = [pscustomobject]@{ Name = 'Original session'; Closed = $false }
     $originalForm = $Global:MainForm
     $Global:PendingSessionId = 'unchanged'; $Global:PendingManualFolder = $firstRoot
     $filePathFromQB = $firstRoot; $SessionId = $first.Id
-    $addLog = { param($message); [void]$script:logs.Add($message) }
     $savedSessionsMenu = New-Object Windows.Forms.ToolStripMenuItem
     $moreMenu = New-Object Windows.Forms.ContextMenuStrip
     $tokens = $null; $errors = $null
@@ -73,14 +72,23 @@ public static class SessionLaunchProbe {
     if ($errors.Count) { throw ($errors.Message -join "`n") }
     $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Show-ExecutableSelectionForm' }, $false)
     $opening = $definition.Find({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Expression -is [Management.Automation.Language.VariableExpressionAst] -and $node.Expression.VariablePath.UserPath -eq 'savedSessionsMenu' -and $node.Member.Value -eq 'Add_DropDownOpening' }, $true)
-    $refresh = Invoke-Expression $opening.Arguments[0].Extent.Text
-    & $refresh
+    function New-SessionMenuHarness {
+        param($Definition, $Opening, $savedSessionsMenu, $moreMenu, $SessionId)
+        $observed = @{ Logs = New-Object System.Collections.ArrayList }
+        $addLog = { param($message); [void]$observed.Logs.Add($message) }.GetNewClosure()
+        $notify = @($Definition.Body.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$openSavedSession' })[0]
+        if ($notify) { Invoke-Expression $notify.Extent.Text }
+        return @{ Refresh = (Invoke-Expression $Opening.Arguments[0].Extent.Text); Observed = $observed }
+    }
+    $menuHarness = New-SessionMenuHarness $definition $opening $savedSessionsMenu $moreMenu $SessionId
+    & $menuHarness.Refresh
     Assert-Window ($savedSessionsMenu.DropDownItems.Count -eq 1 -and $savedSessionsMenu.DropDownItems[0].Tag -ceq $other.Id -and $savedSessionsMenu.DropDownItems[0].ToolTipText -ceq $otherRoot) 'More must list other saved sessions with their destination, excluding the current session.'
     $savedSessionsMenu.DropDownItems[0].PerformClick()
     Assert-Window ($script:opened.Count -eq 1 -and $script:opened[0] -ceq $other.Id -and $script:errors.Count -eq 0) 'Choosing a saved game must start its separate launcher window.'
+    Assert-Window ($menuHarness.Observed.Logs.Count -eq 1) 'A submenu click must retain the original form-local logger after the dropdown-opening callback returns.'
     Assert-Window ([object]::ReferenceEquals($Global:MainForm, $originalForm) -and -not $originalForm.Closed -and $filePathFromQB -ceq $firstRoot -and $Global:PendingSessionId -ceq 'unchanged' -and $Global:PendingManualFolder -ceq $firstRoot) 'Opening another session must not replace the current form, source, or pending workflow.'
     $null = Remove-LauncherSession -Id $other.Id
-    & $refresh
+    & $menuHarness.Refresh
     Assert-Window ($savedSessionsMenu.DropDownItems.Count -eq 1 -and -not $savedSessionsMenu.DropDownItems[0].Enabled) 'A refreshed menu must show an empty state rather than a forgotten session.'
 
     $result = @{ Passed = $true; Checks = $script:checks; Suite = 'SessionWindows'; PowerShellVersion = $PSVersionTable.PSVersion.ToString() }

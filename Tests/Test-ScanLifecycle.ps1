@@ -62,7 +62,7 @@ namespace ScanLifecycleFixture {
 function Assert-Lifecycle { param([bool]$Condition, [string]$Message); if (-not $Condition) { throw $Message }; $script:checks++ }
 function Initialize-AppPresentation { }
 function Set-ThemedButton { param($Button) }
-function Set-FormIcon { param($Form); if ($script:appearanceFails) { throw 'fixture appearance failure' } }
+function Set-AppFormAppearance { param($Form); if ($script:appearanceFails) { throw 'fixture appearance failure' } }
 function Write-LogMessage { param($Message); [void]$script:messages.Add($Message) }
 function Get-7ZipGuiPath { return $null }
 function Start-FolderScan { param($RootFolder, $ArchivePath, $ListToolPath); return $script:scan }

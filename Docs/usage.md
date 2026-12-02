@@ -66,7 +66,7 @@ Open **Cleanup** and tick any combination of the three items. Each file location
 | --- | --- |
 | **Source files** | Removes the source files. Unticked extracted/selected content is kept, including when it is nested inside the source. |
 | **Extracted files** | Removes the extracted tree, including its game or installer. Requires acknowledgement when it includes extracted/selected content. |
-| **qBittorrent entry** | Stops seeding and removes the torrent entry. File deletion is controlled by the other two checkboxes. Disabled for manual folders without a torrent hash. |
+| **qBittorrent entry** | Stops seeding and removes the entry. The option stays available when you reopen a linked session. If cleanup already removed the entry, the checklist says so. |
 
 To remove **source + extracted + qBittorrent entry**, tick all three and acknowledge removing the extracted app/installer. The entry is removed first to release seeding handles; the local file plan then removes each location once, including overlapping paths.
 

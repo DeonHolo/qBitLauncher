@@ -12,8 +12,10 @@ $script:settingsSaved = $false
 $script:settingsOpened = 0
 $script:latestSettings = $null
 $script:removedSessions = New-Object System.Collections.ArrayList
+$script:diagnostics = New-Object System.Collections.ArrayList
 $Global:UserSettings = @{}
 function Get-UserSettings { if ($script:latestSettings) { $Global:UserSettings = $script:latestSettings } }
+function Write-LogMessage { param($Message); [void]$script:diagnostics.Add($Message) }
 function Set-LauncherSessionTorrentRemoved { param($Id); [void]$script:removedSessions.Add($Id) }
 function Show-SettingsForm {
     param($ConnectionError)
@@ -93,6 +95,10 @@ try {
     $script:failApi = $false; $script:latestSettings = @{ QbittorrentUsername = 'updated-in-another-window' }; $script:calls.Clear()
     $null = Invoke-CleanupSelection -Choice $choice -TorrentHash ('a' * 40)
     Assert-CleanupSelection ($script:calls[0].Username -ceq 'updated-in-another-window') 'Cleanup must reload credentials saved by another open launcher window.'
+    $script:calls.Clear(); $script:diagnostics.Clear()
+    $completed = Invoke-CleanupSelection -Choice $choice -TorrentHash ('a' * 40) -SessionId 'notification-failure' -OnMessage { throw 'fixture notification failure' }
+    Assert-CleanupSelection ($completed.TorrentRemoved -and $completed.LocalResult -and $script:calls.Count -eq 2 -and $script:calls[1].Kind -eq 'Files') 'A broken progress callback must not stop local cleanup after successful torrent removal or turn completed deletion into an operation failure.'
+    Assert-CleanupSelection ($script:diagnostics.Count -eq 2 -and $script:removedSessions.Contains('notification-failure')) 'Notification failures must be logged while preserving successful torrent-removal state.'
     # Verify the real API wrapper's form body as well as the orchestration calls.
     $tokens = $null; $errors = $null
     $appAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\Source\App.ps1'), [ref]$tokens, [ref]$errors)
