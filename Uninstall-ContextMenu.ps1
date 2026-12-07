@@ -10,7 +10,8 @@ $ErrorActionPreference = "Stop"
 
 $keys = @(
     "HKCU:\Software\Classes\Directory\Background\shell\qBitLauncher",
-    "HKCU:\Software\Classes\Directory\shell\qBitLauncher"
+    "HKCU:\Software\Classes\Directory\shell\qBitLauncher",
+    "HKCU:\Software\Classes\*\shell\qBitLauncher"
 )
 
 foreach ($key in $keys) {

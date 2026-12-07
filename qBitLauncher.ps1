@@ -1251,6 +1251,19 @@ function Get-PrimaryContent {
     return [pscustomobject]@{ Kind = 'Other'; Files = @($Inventory.Media) }
 }
 
+function New-QBittorrentPbkdf2PasswordHash {
+    $salt = New-Object byte[] 16
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($salt) } finally { $rng.Dispose() }
+    $pwBytes = New-Object byte[] 24
+    $rng2 = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng2.GetBytes($pwBytes) } finally { $rng2.Dispose() }
+    $pwText = [Convert]::ToBase64String($pwBytes)
+    $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes($pwText, $salt, 100000, [System.Security.Cryptography.HashAlgorithmName]::SHA512)
+    try { $hash = $kdf.GetBytes(64) } finally { $kdf.Dispose() }
+    return '"@ByteArray(' + [Convert]::ToBase64String($salt) + ':' + [Convert]::ToBase64String($hash) + ')"'
+}
+
 function Get-QBittorrentRepairLines {
     param([string[]]$Lines, [int]$Port = 8080)
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'API port must be between 1 and 65535.' }
@@ -1260,6 +1273,23 @@ function Get-QBittorrentRepairLines {
     $result = Set-QBittorrentIniValue -Lines $Lines -Section $section -Key ($prefix + 'Enabled') -Value 'true'
     $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'Port') -Value ([string]$Port)
     $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'Address') -Value '127.0.0.1'
+    # qBittorrent v5.x reads [WebUI] (and does not create [WebUI] on fresh installs until enabled once).
+    # Always populate [WebUI] as well so fresh v5.x installs bind the port immediately on restart.
+    $hasPassword = @($result | Where-Object { $_ -match '^(?:WebUI\\)?Password(?:_PBKDF2|_ha1)?=.+$' }).Count -gt 0
+    $newHash = if (-not $hasPassword) { New-QBittorrentPbkdf2PasswordHash } else { $null }
+    if (-not $hasPassword) {
+        $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'Password_PBKDF2') -Value $newHash
+        $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'LocalHostAuth') -Value 'false'
+    }
+    if (-not $modern) {
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Enabled' -Value 'true'
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Port' -Value ([string]$Port)
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Address' -Value '127.0.0.1'
+        $webuiHash = if ($newHash) { $newHash } else { New-QBittorrentPbkdf2PasswordHash }
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Username' -Value 'admin'
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Password_PBKDF2' -Value $webuiHash
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'LocalHostAuth' -Value 'false'
+    }
     # Preserve every authentication, password, HTTPS, and host-validation setting.
     return ,$result
 }
@@ -3332,6 +3362,31 @@ function Show-QBittorrentExitWaitForm {
     $statusLabel.ForeColor = $colors.SecondaryText
     $form.Controls.Add($statusLabel)
 
+    $forceCloseButton = New-Object System.Windows.Forms.Button
+    $forceCloseButton.Location = New-Object System.Drawing.Point(22, 185)
+    $forceCloseButton.Size = New-Object System.Drawing.Size(175, 35)
+    $forceCloseButton.Text = "&Close qBittorrent Now"
+    Set-ThemedButton -Button $forceCloseButton -Colors $colors -IsPrimary $true
+    $forceCloseButton.Add_Click({
+            $statusLabel.Text = "Closing qBittorrent..."
+            try {
+                Get-Process -Name qbittorrent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+            catch {
+                Write-LogMessage "Force close qBittorrent failed: $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds 600
+            if (-not (Test-QBittorrentProcessRunning)) {
+                $result.Value = "Exited"
+                $form.Close()
+            }
+            else {
+                $statusLabel.Text = "Could not close qBittorrent automatically. Exit it from the tray/menu."
+                Invoke-ActionSound -Type Notify
+            }
+        }.GetNewClosure())
+    $form.Controls.Add($forceCloseButton)
+
     $checkButton = New-Object System.Windows.Forms.Button
     $checkButton.Location = New-Object System.Drawing.Point(265, 185)
     $checkButton.Size = New-Object System.Drawing.Size(115, 35)
@@ -3463,7 +3518,7 @@ function Invoke-QBittorrentLocalApiRepairFlow {
         return @{ Status = "NotApplicable"; Message = "Could not find qBittorrent.ini at $($state.ConfigPath). Start qBittorrent once, then try again." }
     }
     if ($state.ConfigurationSection -eq 'WebUI' -and (-not $state.HasPassword -or [string]::IsNullOrWhiteSpace($state.Username))) {
-        return @{ Status = 'CredentialsRequired'; Message = "qBittorrent's Web UI needs a username and password before it can start.`n`nIn qBittorrent, open Tools → Options → Web UI. Set the username and password under Authentication, then click Apply.`n`nEnter the same credentials in qBitLauncher → More → Settings, then retry cleanup." }
+        return @{ Status = 'CredentialsRequired'; Message = "qBittorrent's Web UI needs a username and password before it can start.`n`nIn qBittorrent, open Tools → Options → Web UI. Enable Web User Interface, set a username and password under Authentication, then click Apply.`n`nEnter the same credentials in qBitLauncher → More → Settings, then retry cleanup." }
     }
 
     # If the WebUI is enabled in the config but the API is not responding,

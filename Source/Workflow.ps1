@@ -491,6 +491,19 @@ function Get-PrimaryContent {
     return [pscustomobject]@{ Kind = 'Other'; Files = @($Inventory.Media) }
 }
 
+function New-QBittorrentPbkdf2PasswordHash {
+    $salt = New-Object byte[] 16
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($salt) } finally { $rng.Dispose() }
+    $pwBytes = New-Object byte[] 24
+    $rng2 = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng2.GetBytes($pwBytes) } finally { $rng2.Dispose() }
+    $pwText = [Convert]::ToBase64String($pwBytes)
+    $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes($pwText, $salt, 100000, [System.Security.Cryptography.HashAlgorithmName]::SHA512)
+    try { $hash = $kdf.GetBytes(64) } finally { $kdf.Dispose() }
+    return '"@ByteArray(' + [Convert]::ToBase64String($salt) + ':' + [Convert]::ToBase64String($hash) + ')"'
+}
+
 function Get-QBittorrentRepairLines {
     param([string[]]$Lines, [int]$Port = 8080)
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'API port must be between 1 and 65535.' }
@@ -500,6 +513,23 @@ function Get-QBittorrentRepairLines {
     $result = Set-QBittorrentIniValue -Lines $Lines -Section $section -Key ($prefix + 'Enabled') -Value 'true'
     $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'Port') -Value ([string]$Port)
     $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'Address') -Value '127.0.0.1'
+    # qBittorrent v5.x reads [WebUI] (and does not create [WebUI] on fresh installs until enabled once).
+    # Always populate [WebUI] as well so fresh v5.x installs bind the port immediately on restart.
+    $hasPassword = @($result | Where-Object { $_ -match '^(?:WebUI\\)?Password(?:_PBKDF2|_ha1)?=.+$' }).Count -gt 0
+    $newHash = if (-not $hasPassword) { New-QBittorrentPbkdf2PasswordHash } else { $null }
+    if (-not $hasPassword) {
+        $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'Password_PBKDF2') -Value $newHash
+        $result = Set-QBittorrentIniValue -Lines $result -Section $section -Key ($prefix + 'LocalHostAuth') -Value 'false'
+    }
+    if (-not $modern) {
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Enabled' -Value 'true'
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Port' -Value ([string]$Port)
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Address' -Value '127.0.0.1'
+        $webuiHash = if ($newHash) { $newHash } else { New-QBittorrentPbkdf2PasswordHash }
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Username' -Value 'admin'
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'Password_PBKDF2' -Value $webuiHash
+        $result = Set-QBittorrentIniValue -Lines $result -Section 'WebUI' -Key 'LocalHostAuth' -Value 'false'
+    }
     # Preserve every authentication, password, HTTPS, and host-validation setting.
     return ,$result
 }

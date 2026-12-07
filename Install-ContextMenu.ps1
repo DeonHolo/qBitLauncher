@@ -17,7 +17,8 @@ if (-not (Test-Path $exePath)) {
 
 $entries = @(
     @{ Key = "HKCU:\Software\Classes\Directory\Background\shell\qBitLauncher"; Arg = "%V" },
-    @{ Key = "HKCU:\Software\Classes\Directory\shell\qBitLauncher";            Arg = "%1" }
+    @{ Key = "HKCU:\Software\Classes\Directory\shell\qBitLauncher";            Arg = "%1" },
+    @{ Key = "HKCU:\Software\Classes\*\shell\qBitLauncher";                    Arg = "%1" }
 )
 
 foreach ($entry in $entries) {

@@ -760,6 +760,31 @@ function Show-QBittorrentExitWaitForm {
     $statusLabel.ForeColor = $colors.SecondaryText
     $form.Controls.Add($statusLabel)
 
+    $forceCloseButton = New-Object System.Windows.Forms.Button
+    $forceCloseButton.Location = New-Object System.Drawing.Point(22, 185)
+    $forceCloseButton.Size = New-Object System.Drawing.Size(175, 35)
+    $forceCloseButton.Text = "&Close qBittorrent Now"
+    Set-ThemedButton -Button $forceCloseButton -Colors $colors -IsPrimary $true
+    $forceCloseButton.Add_Click({
+            $statusLabel.Text = "Closing qBittorrent..."
+            try {
+                Get-Process -Name qbittorrent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+            catch {
+                Write-LogMessage "Force close qBittorrent failed: $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds 600
+            if (-not (Test-QBittorrentProcessRunning)) {
+                $result.Value = "Exited"
+                $form.Close()
+            }
+            else {
+                $statusLabel.Text = "Could not close qBittorrent automatically. Exit it from the tray/menu."
+                Invoke-ActionSound -Type Notify
+            }
+        }.GetNewClosure())
+    $form.Controls.Add($forceCloseButton)
+
     $checkButton = New-Object System.Windows.Forms.Button
     $checkButton.Location = New-Object System.Drawing.Point(265, 185)
     $checkButton.Size = New-Object System.Drawing.Size(115, 35)
@@ -891,7 +916,7 @@ function Invoke-QBittorrentLocalApiRepairFlow {
         return @{ Status = "NotApplicable"; Message = "Could not find qBittorrent.ini at $($state.ConfigPath). Start qBittorrent once, then try again." }
     }
     if ($state.ConfigurationSection -eq 'WebUI' -and (-not $state.HasPassword -or [string]::IsNullOrWhiteSpace($state.Username))) {
-        return @{ Status = 'CredentialsRequired'; Message = "qBittorrent's Web UI needs a username and password before it can start.`n`nIn qBittorrent, open Tools → Options → Web UI. Set the username and password under Authentication, then click Apply.`n`nEnter the same credentials in qBitLauncher → More → Settings, then retry cleanup." }
+        return @{ Status = 'CredentialsRequired'; Message = "qBittorrent's Web UI needs a username and password before it can start.`n`nIn qBittorrent, open Tools → Options → Web UI. Enable Web User Interface, set a username and password under Authentication, then click Apply.`n`nEnter the same credentials in qBitLauncher → More → Settings, then retry cleanup." }
     }
 
     # If the WebUI is enabled in the config but the API is not responding,
