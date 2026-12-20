@@ -23,25 +23,148 @@ function Get-AppDataDirectory {
     return Join-Path $base 'qBitLauncher'
 }
 
+function Initialize-SettingsUtil {
+    if ('QBitLauncher.SettingsUtil' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Management.Automation;
+namespace QBitLauncher {
+    public static class SettingsUtil {
+        static object Unwrap(object value) {
+            PSObject pso = value as PSObject;
+            if (pso != null && !(pso.BaseObject is PSCustomObject)) return pso.BaseObject;
+            return value;
+        }
+        public static object ToHashtable(object value) {
+            value = Unwrap(value);
+            if (value == null || value is string || value is ValueType) return value;
+            IDictionary dict = value as IDictionary;
+            if (dict != null) {
+                Hashtable result = new Hashtable(StringComparer.OrdinalIgnoreCase);
+                foreach (DictionaryEntry entry in dict) result[Convert.ToString(entry.Key)] = ToHashtable(entry.Value);
+                return result;
+            }
+            PSObject pso = value as PSObject;
+            if (pso != null) {
+                Hashtable result = new Hashtable(StringComparer.OrdinalIgnoreCase);
+                foreach (PSPropertyInfo prop in pso.Properties) result[prop.Name] = ToHashtable(prop.Value);
+                return result;
+            }
+            IEnumerable seq = value as IEnumerable;
+            if (seq != null) {
+                List<object> list = new List<object>();
+                foreach (object item in seq) list.Add(ToHashtable(item));
+                return list.ToArray();
+            }
+            return value;
+        }
+        public static bool AreEqual(object left, object right) {
+            left = Unwrap(left); right = Unwrap(right);
+            if (left == null) return right == null;
+            if (right == null) return false;
+            string ls = left as string;
+            string rs = right as string;
+            if (ls != null && rs != null) return string.Equals(ls, rs, StringComparison.Ordinal);
+            if (left is bool || right is bool) return (left is bool) && (right is bool) && ((bool)left == (bool)right);
+            if (left is ValueType && right is ValueType) {
+                if (left.GetType() == right.GetType()) return left.Equals(right);
+                try { return Convert.ToDecimal(left) == Convert.ToDecimal(right); } catch { return false; }
+            }
+            IDictionary ld = left as IDictionary;
+            IDictionary rd = right as IDictionary;
+            if (ld != null && rd != null) {
+                if (ld.Count != rd.Count) return false;
+                foreach (DictionaryEntry entry in ld) {
+                    if (!rd.Contains(entry.Key) || !AreEqual(entry.Value, rd[entry.Key])) return false;
+                }
+                return true;
+            }
+            IEnumerable le = left as IEnumerable;
+            IEnumerable re = right as IEnumerable;
+            if (le != null && re != null && ls == null && rs == null) {
+                List<object> la = new List<object>(); foreach (object o in le) la.Add(o);
+                List<object> ra = new List<object>(); foreach (object o in re) ra.Add(o);
+                if (la.Count != ra.Count) return false;
+                for (int i = 0; i < la.Count; i++) if (!AreEqual(la[i], ra[i])) return false;
+                return true;
+            }
+            return left.Equals(right);
+        }
+        static bool ContainsIgnoreCase(List<string> list, string value) {
+            for (int i = 0; i < list.Count; i++) if (string.Equals(list[i], value, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        static List<string> ToStringList(object value) {
+            List<string> list = new List<string>();
+            value = Unwrap(value);
+            if (value == null) return list;
+            string s = value as string;
+            if (s != null) { if (!string.IsNullOrEmpty(s)) list.Add(s); return list; }
+            IEnumerable seq = value as IEnumerable;
+            if (seq != null) {
+                foreach (object item in seq) {
+                    string str = Convert.ToString(Unwrap(item));
+                    if (!string.IsNullOrEmpty(str)) list.Add(str);
+                }
+            }
+            return list;
+        }
+        public static Hashtable Merge(IDictionary latest, IDictionary baseline, IDictionary current) {
+            Hashtable merged = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            if (latest != null) foreach (DictionaryEntry entry in latest) merged[Convert.ToString(entry.Key)] = entry.Value;
+            if (baseline != null) {
+                foreach (DictionaryEntry entry in baseline) {
+                    string key = Convert.ToString(entry.Key);
+                    if (current == null || !current.Contains(key)) merged.Remove(key);
+                }
+            }
+            if (current == null) return merged;
+            foreach (DictionaryEntry entry in current) {
+                string key = Convert.ToString(entry.Key);
+                object curVal = Unwrap(entry.Value);
+                IDictionary curDict = curVal as IDictionary;
+                if (curDict != null) {
+                    IDictionary oldDict = baseline != null && baseline.Contains(key) ? Unwrap(baseline[key]) as IDictionary : null;
+                    IDictionary diskDict = merged.Contains(key) ? Unwrap(merged[key]) as IDictionary : null;
+                    merged[key] = Merge(diskDict, oldDict, curDict);
+                } else {
+                    bool hasBase = baseline != null && baseline.Contains(key);
+                    if (!hasBase || !AreEqual(curVal, baseline[key])) {
+                        if (string.Equals(key, "RecentFolders", StringComparison.OrdinalIgnoreCase)) {
+                            List<string> curList = ToStringList(curVal);
+                            List<string> baseList = hasBase ? ToStringList(baseline[key]) : new List<string>();
+                            List<string> diskList = merged.Contains(key) ? ToStringList(merged[key]) : new List<string>();
+                            List<string> removed = new List<string>();
+                            foreach (string b in baseList) if (!ContainsIgnoreCase(curList, b)) removed.Add(b);
+                            List<string> folders = new List<string>();
+                            foreach (string f in curList) {
+                                if (!ContainsIgnoreCase(removed, f) && !ContainsIgnoreCase(folders, f) && folders.Count < 12) folders.Add(f);
+                            }
+                            foreach (string f in diskList) {
+                                if (!ContainsIgnoreCase(removed, f) && !ContainsIgnoreCase(folders, f) && folders.Count < 12) folders.Add(f);
+                            }
+                            merged[key] = folders.ToArray();
+                        } else {
+                            merged[key] = curVal;
+                        }
+                    }
+                }
+            }
+            return merged;
+        }
+    }
+}
+'@ -ErrorAction Stop
+}
+
 function ConvertTo-SettingsHashtable {
     param($Value)
-    if ($null -eq $Value) { return $null }
-    if ($Value -is [System.Collections.IDictionary]) {
-        $result = @{}
-        foreach ($key in $Value.Keys) { $result[[string]$key] = ConvertTo-SettingsHashtable $Value[$key] }
-        return $result
-    }
-    if ($Value -is [System.Management.Automation.PSCustomObject]) {
-        $result = @{}
-        foreach ($property in $Value.PSObject.Properties) { $result[$property.Name] = ConvertTo-SettingsHashtable $property.Value }
-        return $result
-    }
-    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
-        $result = New-Object System.Collections.ArrayList
-        foreach ($entry in $Value) { [void]$result.Add((ConvertTo-SettingsHashtable $entry)) }
-        return ,$result.ToArray()
-    }
-    return $Value
+    Initialize-SettingsUtil
+    $converted = [QBitLauncher.SettingsUtil]::ToHashtable($Value)
+    if ($converted -is [System.Array]) { return ,$converted }
+    return $converted
 }
 
 function New-DefaultUserSettings {
@@ -139,26 +262,8 @@ function Get-UserSettings {
 
 function Merge-SettingsChanges {
     param([System.Collections.IDictionary]$Latest, [System.Collections.IDictionary]$Baseline, [System.Collections.IDictionary]$Current)
-    $merged = ConvertTo-SettingsHashtable $Latest
-    foreach ($key in $Baseline.Keys) { if (-not $Current.Contains($key)) { $merged.Remove($key) } }
-    foreach ($key in $Current.Keys) {
-        if ($Current[$key] -is [System.Collections.IDictionary]) {
-            $old = if ($Baseline[$key] -is [System.Collections.IDictionary]) { $Baseline[$key] } else { @{} }
-            $disk = if ($merged[$key] -is [System.Collections.IDictionary]) { $merged[$key] } else { @{} }
-            $merged[$key] = Merge-SettingsChanges -Latest $disk -Baseline $old -Current $Current[$key]
-        }
-        elseif (-not $Baseline.Contains($key) -or (ConvertTo-Json -InputObject $Current[$key] -Depth 32 -Compress) -cne (ConvertTo-Json -InputObject $Baseline[$key] -Depth 32 -Compress)) {
-            if ($key -eq 'RecentFolders') {
-                $removed = @($Baseline[$key] | Where-Object { $_ -notin $Current[$key] })
-                $folders = New-Object 'System.Collections.Generic.List[string]'
-                foreach ($entry in @($Current[$key]) + @($merged[$key])) {
-                    if ($entry -and $entry -notin $removed -and $entry -notin $folders -and $folders.Count -lt 12) { $folders.Add($entry) }
-                }
-                $merged[$key] = $folders.ToArray()
-            } else { $merged[$key] = $Current[$key] }
-        }
-    }
-    return $merged
+    Initialize-SettingsUtil
+    return [QBitLauncher.SettingsUtil]::Merge($Latest, $Baseline, $Current)
 }
 
 function Save-UserSettings {
@@ -173,8 +278,9 @@ function Save-UserSettings {
         try { $locked = $mutex.WaitOne(5000) }
         catch [Threading.AbandonedMutexException] { $locked = $true }
         if (-not $locked) { throw 'Settings are busy in another qBitLauncher process.' }
-        $saved = ConvertTo-SettingsHashtable $Global:UserSettings
-        if ($saved -isnot [System.Collections.IDictionary]) { throw 'No settings object is available.' }
+        if ($Global:UserSettings -isnot [System.Collections.IDictionary]) { throw 'No settings object is available.' }
+        $saved = @{}
+        foreach ($key in $Global:UserSettings.Keys) { $saved[$key] = $Global:UserSettings[$key] }
         $password = [string]$saved.QbittorrentPassword
         $saved.Remove('QbittorrentPassword')
         $saved.Remove('QbittorrentPasswordProtected')
@@ -182,7 +288,8 @@ function Save-UserSettings {
         if ([IO.File]::Exists($path)) { $latest = ConvertTo-SettingsHashtable ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json) }
         $hasBaseline = $Global:SettingsBaseline -is [System.Collections.IDictionary] -and $Global:SettingsBaselinePath -eq $path
         if ($hasBaseline) {
-            $baseline = ConvertTo-SettingsHashtable $Global:SettingsBaseline
+            $baseline = @{}
+            foreach ($key in $Global:SettingsBaseline.Keys) { $baseline[$key] = $Global:SettingsBaseline[$key] }
             $baseline.Remove('QbittorrentPassword'); $baseline.Remove('QbittorrentPasswordProtected')
             $saved = Merge-SettingsChanges -Latest $latest -Baseline $baseline -Current $saved
         }
@@ -1482,6 +1589,7 @@ namespace QBitLauncher {
         ListViewItem editingItem;
         Panel editorSurface;
         TextBox nameEditor;
+        bool allowLabelEdit;
         public bool IsShortcutNameEditing { get { return editingItem != null; } }
         [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr first, IntPtr second);
@@ -1595,10 +1703,12 @@ namespace QBitLauncher {
         }
         protected override void OnBeforeLabelEdit(LabelEditEventArgs e) {
             base.OnBeforeLabelEdit(e);
-            if (e.CancelEdit || e.Item < 0 || e.Item >= Items.Count) return;
-            // Native label editing ignores the owner-drawn icon/text padding.
-            // Keep the normal BeginEdit/F2 entry point, using one aligned editor.
+            bool allowed = allowLabelEdit;
+            allowLabelEdit = false;
+            // Native label editing ignores the owner-drawn icon/text padding,
+            // and single-clicking a selected row should select it instead of renaming.
             e.CancelEdit = true;
+            if (!allowed || e.Item < 0 || e.Item >= Items.Count) return;
             ListViewItem item = Items[e.Item];
             BeginInvoke((MethodInvoker)delegate { if (!IsDisposed && item.ListView == this) BeginShortcutNameEdit(item); });
         }
@@ -1629,7 +1739,7 @@ namespace QBitLauncher {
             Panel surface = editorSurface;
             editingItem = null; nameEditor = null; editorSurface = null;
             if (surface != null) { Controls.Remove(surface); surface.Dispose(); }
-            if (!cancel && item.ListView == this && !IsDisposed && !Disposing) {
+            if (!cancel && item.ListView == this && !IsDisposed && !Disposing && !string.Equals(text, item.Text, StringComparison.Ordinal)) {
                 LabelEditEventArgs result = new LabelEditEventArgs(item.Index,text);
                 base.OnAfterLabelEdit(result);
                 if (!result.CancelEdit) item.Text = text;
@@ -1637,9 +1747,33 @@ namespace QBitLauncher {
             if (!IsDisposed && !Disposing) Invalidate();
         }
         protected override void WndProc(ref Message message) {
+            // Allow programmatic BeginEdit() (LVM_EDITLABELA/W) to open the aligned editor.
+            if (message.Msg == 0x1017 || message.Msg == 0x1076) allowLabelEdit = true;
+            // Keep row selection intact when clicking empty space below rows.
+            if (message.Msg == 0x0201) {
+                int lp = message.LParam.ToInt32();
+                Point pt = new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF));
+                ListViewHitTestInfo hit = HitTest(pt);
+                if (hit.Item == null && SelectedItems.Count > 0) {
+                    FinishShortcutNameEdit(false);
+                    Focus();
+                    return;
+                }
+            }
             // Finish editing before scrolling or programmatically replacing rows.
             if (message.Msg == 0x0115 || message.Msg == 0x020A || message.Msg == 0x1009) FinishShortcutNameEdit(false);
             base.WndProc(ref message);
+        }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            ListViewHitTestInfo hit = HitTest(e.Location);
+            if (hit.Item != null) {
+                if (editingItem != null && editingItem != hit.Item) FinishShortcutNameEdit(false);
+                if (!Focused) Focus();
+                if (!hit.Item.Selected) { hit.Item.Selected = true; hit.Item.Focused = true; }
+                Invalidate();
+            }
         }
         protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e) {
             using (Brush brush = new SolidBrush(HeaderColor)) e.Graphics.FillRectangle(brush, e.Bounds);
@@ -2133,7 +2267,7 @@ function Show-ExecutableSelectionForm {
     $colors = $Global:CurrentTheme
     $sourcePath = $filePathFromQB
     $rankedFiles = @($FoundExecutables | Sort-Object @{ Expression = { (Get-RunnableRank $_ $RootFolder).Score }; Descending = $true }, FullName)
-    $selectionState = @{ SelectedPath = ''; LoadingPreference = $false; LastError = ''; IconTask = $null; Icons = @{}; AllFiles = $rankedFiles; Closing = $false; TorrentHash = $TorrentHash; TorrentRemoved = $false }
+    $selectionState = @{ SelectedPath = ''; LoadingPreference = $false; PreferenceDirty = $false; PreferredDirty = $false; LastError = ''; IconTask = $null; Icons = @{}; AllFiles = $rankedFiles; Closing = $false; TorrentHash = $TorrentHash; TorrentRemoved = $false }
     $form = New-LauncherForm; $form.Name = 'ExecutableSelectionForm'; $form.Text = $WindowTitle
     $form.Size = New-Object Drawing.Size(1000, 620); $form.MinimumSize = New-Object Drawing.Size(780, 500)
     $form.StartPosition = 'CenterScreen'; $form.AutoScaleMode = 'Dpi'; $form.Font = New-Object Drawing.Font('Segoe UI', 10)
@@ -2245,24 +2379,42 @@ function Show-ExecutableSelectionForm {
     $layoutRow = 0
     foreach ($control in @($header, $filterRow, $split, $launchRow, $buttons, $status)) { $layout.Controls.Add($control, 0, $layoutRow); $layoutRow++ }; $form.Controls.Add($layout)
     $savePreference = {
-        if ($selectionState.SelectedPath -and -not $selectionState.LoadingPreference) {
+        if ($selectionState.PreferenceDirty -and $selectionState.SelectedPath -and -not $selectionState.LoadingPreference) {
+            $selectionState.PreferenceDirty = $false
             [void](Set-FilePreference -Path $selectionState.SelectedPath -Preference @{ Arguments = $argumentsBox.Text; AsAdmin = [bool]$asAdmin.Checked })
         }
+        if ($selectionState.PreferredDirty -and $selectionState.SelectedPath) {
+            $selectionState.PreferredDirty = $false
+            [void](Set-FilePreference -Path $RootFolder -Preference @{ PreferredExecutable = $selectionState.SelectedPath })
+        }
     }.GetNewClosure()
-    $preferenceTimer = New-Object Windows.Forms.Timer; $preferenceTimer.Interval = 500
+    $preferenceTimer = New-Object Windows.Forms.Timer; $preferenceTimer.Interval = 350
     $preferenceTimer.Add_Tick({ $preferenceTimer.Stop(); & $savePreference }.GetNewClosure())
-    $changedPreference = { if (-not $selectionState.LoadingPreference) { $preferenceTimer.Stop(); $preferenceTimer.Start() } }.GetNewClosure()
+    $changedPreference = { if (-not $selectionState.LoadingPreference) { $selectionState.PreferenceDirty = $true; $preferenceTimer.Stop(); $preferenceTimer.Start() } }.GetNewClosure()
     $argumentsBox.Add_TextChanged($changedPreference); $asAdmin.Add_CheckedChanged($changedPreference)
     $asAdmin.Add_CheckedChanged({ $buttonMap.Run.Text = if ($asAdmin.Checked) { '&Run as admin' } else { '&Run' } }.GetNewClosure())
     $list.Add_SelectedIndexChanged({
         if (-not $list.SelectedItems.Count) { return }
-        $preferenceTimer.Stop(); & $savePreference
-        $selectionState.SelectedPath = [string]$list.SelectedItems[0].Tag
+        $nextPath = [string]$list.SelectedItems[0].Tag
+        if ($selectionState.SelectedPath -ceq $nextPath) { return }
+        $preferenceTimer.Stop()
+        if ($selectionState.PreferenceDirty -and $selectionState.SelectedPath) {
+            $selectionState.PreferenceDirty = $false
+            [void](Set-FilePreference -Path $selectionState.SelectedPath -Preference @{ Arguments = $argumentsBox.Text; AsAdmin = [bool]$asAdmin.Checked })
+        }
+        $selectionState.SelectedPath = $nextPath
         $preference = Get-FilePreference $selectionState.SelectedPath; $selectionState.LoadingPreference = $true
         $argumentsBox.Text = [string]$preference.Arguments
         $asAdmin.Checked = if ($preference.ContainsKey('AsAdmin')) { [bool]$preference.AsAdmin } else { [bool]$Global:UserSettings.DefaultAdmin }
         $selectionState.LoadingPreference = $false
-        [void](Set-FilePreference -Path $RootFolder -Preference @{ PreferredExecutable = $selectionState.SelectedPath })
+        $rootKey = Get-PreferencePathKey $RootFolder
+        $rootPreference = Get-FilePreference $RootFolder
+        if ($rootPreference.PreferredExecutable -cne $selectionState.SelectedPath) {
+            $rootPreference['PreferredExecutable'] = $selectionState.SelectedPath
+            $Global:UserSettings.FilePreferences[$rootKey] = $rootPreference
+            $selectionState.PreferredDirty = $true
+            $preferenceTimer.Start()
+        }
     }.GetNewClosure())
     $render = {
         $wanted = $selectionState.SelectedPath
@@ -2302,7 +2454,7 @@ function Show-ExecutableSelectionForm {
         } catch { $selectionState.LastError = $_.Exception.Message; Show-ThemedMessageBox -Message $selectionState.LastError -Title 'Shortcut name' -Icon Warning | Out-Null }
     }.GetNewClosure())
     $editLabel = { if ($list.SelectedItems.Count) { $list.BeginShortcutNameEdit($list.SelectedItems[0]) } }.GetNewClosure()
-    $list.Add_DoubleClick($editLabel); $buttonMap.ShortcutLabel.Add_Click($editLabel)
+    $buttonMap.ShortcutLabel.Add_Click($editLabel)
     $list.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq 'F2') { & $editLabel; $e.Handled = $true; $e.SuppressKeyPress = $true } }.GetNewClosure())
     $context = New-Object Windows.Forms.ContextMenuStrip; $context.ShowImageMargin = $false; $context.ForeColor = $colors.TextFore
     $context.Renderer = New-Object Windows.Forms.ToolStripProfessionalRenderer((New-Object QBitLauncher.MenuColors($colors.ControlBack, $colors.ButtonBack, $colors.Border)))

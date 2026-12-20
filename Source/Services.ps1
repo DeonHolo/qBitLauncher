@@ -12,25 +12,148 @@ function Get-AppDataDirectory {
     return Join-Path $base 'qBitLauncher'
 }
 
+function Initialize-SettingsUtil {
+    if ('QBitLauncher.SettingsUtil' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Management.Automation;
+namespace QBitLauncher {
+    public static class SettingsUtil {
+        static object Unwrap(object value) {
+            PSObject pso = value as PSObject;
+            if (pso != null && !(pso.BaseObject is PSCustomObject)) return pso.BaseObject;
+            return value;
+        }
+        public static object ToHashtable(object value) {
+            value = Unwrap(value);
+            if (value == null || value is string || value is ValueType) return value;
+            IDictionary dict = value as IDictionary;
+            if (dict != null) {
+                Hashtable result = new Hashtable(StringComparer.OrdinalIgnoreCase);
+                foreach (DictionaryEntry entry in dict) result[Convert.ToString(entry.Key)] = ToHashtable(entry.Value);
+                return result;
+            }
+            PSObject pso = value as PSObject;
+            if (pso != null) {
+                Hashtable result = new Hashtable(StringComparer.OrdinalIgnoreCase);
+                foreach (PSPropertyInfo prop in pso.Properties) result[prop.Name] = ToHashtable(prop.Value);
+                return result;
+            }
+            IEnumerable seq = value as IEnumerable;
+            if (seq != null) {
+                List<object> list = new List<object>();
+                foreach (object item in seq) list.Add(ToHashtable(item));
+                return list.ToArray();
+            }
+            return value;
+        }
+        public static bool AreEqual(object left, object right) {
+            left = Unwrap(left); right = Unwrap(right);
+            if (left == null) return right == null;
+            if (right == null) return false;
+            string ls = left as string;
+            string rs = right as string;
+            if (ls != null && rs != null) return string.Equals(ls, rs, StringComparison.Ordinal);
+            if (left is bool || right is bool) return (left is bool) && (right is bool) && ((bool)left == (bool)right);
+            if (left is ValueType && right is ValueType) {
+                if (left.GetType() == right.GetType()) return left.Equals(right);
+                try { return Convert.ToDecimal(left) == Convert.ToDecimal(right); } catch { return false; }
+            }
+            IDictionary ld = left as IDictionary;
+            IDictionary rd = right as IDictionary;
+            if (ld != null && rd != null) {
+                if (ld.Count != rd.Count) return false;
+                foreach (DictionaryEntry entry in ld) {
+                    if (!rd.Contains(entry.Key) || !AreEqual(entry.Value, rd[entry.Key])) return false;
+                }
+                return true;
+            }
+            IEnumerable le = left as IEnumerable;
+            IEnumerable re = right as IEnumerable;
+            if (le != null && re != null && ls == null && rs == null) {
+                List<object> la = new List<object>(); foreach (object o in le) la.Add(o);
+                List<object> ra = new List<object>(); foreach (object o in re) ra.Add(o);
+                if (la.Count != ra.Count) return false;
+                for (int i = 0; i < la.Count; i++) if (!AreEqual(la[i], ra[i])) return false;
+                return true;
+            }
+            return left.Equals(right);
+        }
+        static bool ContainsIgnoreCase(List<string> list, string value) {
+            for (int i = 0; i < list.Count; i++) if (string.Equals(list[i], value, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        static List<string> ToStringList(object value) {
+            List<string> list = new List<string>();
+            value = Unwrap(value);
+            if (value == null) return list;
+            string s = value as string;
+            if (s != null) { if (!string.IsNullOrEmpty(s)) list.Add(s); return list; }
+            IEnumerable seq = value as IEnumerable;
+            if (seq != null) {
+                foreach (object item in seq) {
+                    string str = Convert.ToString(Unwrap(item));
+                    if (!string.IsNullOrEmpty(str)) list.Add(str);
+                }
+            }
+            return list;
+        }
+        public static Hashtable Merge(IDictionary latest, IDictionary baseline, IDictionary current) {
+            Hashtable merged = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            if (latest != null) foreach (DictionaryEntry entry in latest) merged[Convert.ToString(entry.Key)] = entry.Value;
+            if (baseline != null) {
+                foreach (DictionaryEntry entry in baseline) {
+                    string key = Convert.ToString(entry.Key);
+                    if (current == null || !current.Contains(key)) merged.Remove(key);
+                }
+            }
+            if (current == null) return merged;
+            foreach (DictionaryEntry entry in current) {
+                string key = Convert.ToString(entry.Key);
+                object curVal = Unwrap(entry.Value);
+                IDictionary curDict = curVal as IDictionary;
+                if (curDict != null) {
+                    IDictionary oldDict = baseline != null && baseline.Contains(key) ? Unwrap(baseline[key]) as IDictionary : null;
+                    IDictionary diskDict = merged.Contains(key) ? Unwrap(merged[key]) as IDictionary : null;
+                    merged[key] = Merge(diskDict, oldDict, curDict);
+                } else {
+                    bool hasBase = baseline != null && baseline.Contains(key);
+                    if (!hasBase || !AreEqual(curVal, baseline[key])) {
+                        if (string.Equals(key, "RecentFolders", StringComparison.OrdinalIgnoreCase)) {
+                            List<string> curList = ToStringList(curVal);
+                            List<string> baseList = hasBase ? ToStringList(baseline[key]) : new List<string>();
+                            List<string> diskList = merged.Contains(key) ? ToStringList(merged[key]) : new List<string>();
+                            List<string> removed = new List<string>();
+                            foreach (string b in baseList) if (!ContainsIgnoreCase(curList, b)) removed.Add(b);
+                            List<string> folders = new List<string>();
+                            foreach (string f in curList) {
+                                if (!ContainsIgnoreCase(removed, f) && !ContainsIgnoreCase(folders, f) && folders.Count < 12) folders.Add(f);
+                            }
+                            foreach (string f in diskList) {
+                                if (!ContainsIgnoreCase(removed, f) && !ContainsIgnoreCase(folders, f) && folders.Count < 12) folders.Add(f);
+                            }
+                            merged[key] = folders.ToArray();
+                        } else {
+                            merged[key] = curVal;
+                        }
+                    }
+                }
+            }
+            return merged;
+        }
+    }
+}
+'@ -ErrorAction Stop
+}
+
 function ConvertTo-SettingsHashtable {
     param($Value)
-    if ($null -eq $Value) { return $null }
-    if ($Value -is [System.Collections.IDictionary]) {
-        $result = @{}
-        foreach ($key in $Value.Keys) { $result[[string]$key] = ConvertTo-SettingsHashtable $Value[$key] }
-        return $result
-    }
-    if ($Value -is [System.Management.Automation.PSCustomObject]) {
-        $result = @{}
-        foreach ($property in $Value.PSObject.Properties) { $result[$property.Name] = ConvertTo-SettingsHashtable $property.Value }
-        return $result
-    }
-    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
-        $result = New-Object System.Collections.ArrayList
-        foreach ($entry in $Value) { [void]$result.Add((ConvertTo-SettingsHashtable $entry)) }
-        return ,$result.ToArray()
-    }
-    return $Value
+    Initialize-SettingsUtil
+    $converted = [QBitLauncher.SettingsUtil]::ToHashtable($Value)
+    if ($converted -is [System.Array]) { return ,$converted }
+    return $converted
 }
 
 function New-DefaultUserSettings {
@@ -128,26 +251,8 @@ function Get-UserSettings {
 
 function Merge-SettingsChanges {
     param([System.Collections.IDictionary]$Latest, [System.Collections.IDictionary]$Baseline, [System.Collections.IDictionary]$Current)
-    $merged = ConvertTo-SettingsHashtable $Latest
-    foreach ($key in $Baseline.Keys) { if (-not $Current.Contains($key)) { $merged.Remove($key) } }
-    foreach ($key in $Current.Keys) {
-        if ($Current[$key] -is [System.Collections.IDictionary]) {
-            $old = if ($Baseline[$key] -is [System.Collections.IDictionary]) { $Baseline[$key] } else { @{} }
-            $disk = if ($merged[$key] -is [System.Collections.IDictionary]) { $merged[$key] } else { @{} }
-            $merged[$key] = Merge-SettingsChanges -Latest $disk -Baseline $old -Current $Current[$key]
-        }
-        elseif (-not $Baseline.Contains($key) -or (ConvertTo-Json -InputObject $Current[$key] -Depth 32 -Compress) -cne (ConvertTo-Json -InputObject $Baseline[$key] -Depth 32 -Compress)) {
-            if ($key -eq 'RecentFolders') {
-                $removed = @($Baseline[$key] | Where-Object { $_ -notin $Current[$key] })
-                $folders = New-Object 'System.Collections.Generic.List[string]'
-                foreach ($entry in @($Current[$key]) + @($merged[$key])) {
-                    if ($entry -and $entry -notin $removed -and $entry -notin $folders -and $folders.Count -lt 12) { $folders.Add($entry) }
-                }
-                $merged[$key] = $folders.ToArray()
-            } else { $merged[$key] = $Current[$key] }
-        }
-    }
-    return $merged
+    Initialize-SettingsUtil
+    return [QBitLauncher.SettingsUtil]::Merge($Latest, $Baseline, $Current)
 }
 
 function Save-UserSettings {
@@ -162,8 +267,9 @@ function Save-UserSettings {
         try { $locked = $mutex.WaitOne(5000) }
         catch [Threading.AbandonedMutexException] { $locked = $true }
         if (-not $locked) { throw 'Settings are busy in another qBitLauncher process.' }
-        $saved = ConvertTo-SettingsHashtable $Global:UserSettings
-        if ($saved -isnot [System.Collections.IDictionary]) { throw 'No settings object is available.' }
+        if ($Global:UserSettings -isnot [System.Collections.IDictionary]) { throw 'No settings object is available.' }
+        $saved = @{}
+        foreach ($key in $Global:UserSettings.Keys) { $saved[$key] = $Global:UserSettings[$key] }
         $password = [string]$saved.QbittorrentPassword
         $saved.Remove('QbittorrentPassword')
         $saved.Remove('QbittorrentPasswordProtected')
@@ -171,7 +277,8 @@ function Save-UserSettings {
         if ([IO.File]::Exists($path)) { $latest = ConvertTo-SettingsHashtable ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json) }
         $hasBaseline = $Global:SettingsBaseline -is [System.Collections.IDictionary] -and $Global:SettingsBaselinePath -eq $path
         if ($hasBaseline) {
-            $baseline = ConvertTo-SettingsHashtable $Global:SettingsBaseline
+            $baseline = @{}
+            foreach ($key in $Global:SettingsBaseline.Keys) { $baseline[$key] = $Global:SettingsBaseline[$key] }
             $baseline.Remove('QbittorrentPassword'); $baseline.Remove('QbittorrentPasswordProtected')
             $saved = Merge-SettingsChanges -Latest $latest -Baseline $baseline -Current $saved
         }

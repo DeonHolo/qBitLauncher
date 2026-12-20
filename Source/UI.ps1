@@ -46,6 +46,7 @@ namespace QBitLauncher {
         ListViewItem editingItem;
         Panel editorSurface;
         TextBox nameEditor;
+        bool allowLabelEdit;
         public bool IsShortcutNameEditing { get { return editingItem != null; } }
         [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr first, IntPtr second);
@@ -159,10 +160,12 @@ namespace QBitLauncher {
         }
         protected override void OnBeforeLabelEdit(LabelEditEventArgs e) {
             base.OnBeforeLabelEdit(e);
-            if (e.CancelEdit || e.Item < 0 || e.Item >= Items.Count) return;
-            // Native label editing ignores the owner-drawn icon/text padding.
-            // Keep the normal BeginEdit/F2 entry point, using one aligned editor.
+            bool allowed = allowLabelEdit;
+            allowLabelEdit = false;
+            // Native label editing ignores the owner-drawn icon/text padding,
+            // and single-clicking a selected row should select it instead of renaming.
             e.CancelEdit = true;
+            if (!allowed || e.Item < 0 || e.Item >= Items.Count) return;
             ListViewItem item = Items[e.Item];
             BeginInvoke((MethodInvoker)delegate { if (!IsDisposed && item.ListView == this) BeginShortcutNameEdit(item); });
         }
@@ -193,7 +196,7 @@ namespace QBitLauncher {
             Panel surface = editorSurface;
             editingItem = null; nameEditor = null; editorSurface = null;
             if (surface != null) { Controls.Remove(surface); surface.Dispose(); }
-            if (!cancel && item.ListView == this && !IsDisposed && !Disposing) {
+            if (!cancel && item.ListView == this && !IsDisposed && !Disposing && !string.Equals(text, item.Text, StringComparison.Ordinal)) {
                 LabelEditEventArgs result = new LabelEditEventArgs(item.Index,text);
                 base.OnAfterLabelEdit(result);
                 if (!result.CancelEdit) item.Text = text;
@@ -201,9 +204,33 @@ namespace QBitLauncher {
             if (!IsDisposed && !Disposing) Invalidate();
         }
         protected override void WndProc(ref Message message) {
+            // Allow programmatic BeginEdit() (LVM_EDITLABELA/W) to open the aligned editor.
+            if (message.Msg == 0x1017 || message.Msg == 0x1076) allowLabelEdit = true;
+            // Keep row selection intact when clicking empty space below rows.
+            if (message.Msg == 0x0201) {
+                int lp = message.LParam.ToInt32();
+                Point pt = new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF));
+                ListViewHitTestInfo hit = HitTest(pt);
+                if (hit.Item == null && SelectedItems.Count > 0) {
+                    FinishShortcutNameEdit(false);
+                    Focus();
+                    return;
+                }
+            }
             // Finish editing before scrolling or programmatically replacing rows.
             if (message.Msg == 0x0115 || message.Msg == 0x020A || message.Msg == 0x1009) FinishShortcutNameEdit(false);
             base.WndProc(ref message);
+        }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            ListViewHitTestInfo hit = HitTest(e.Location);
+            if (hit.Item != null) {
+                if (editingItem != null && editingItem != hit.Item) FinishShortcutNameEdit(false);
+                if (!Focused) Focus();
+                if (!hit.Item.Selected) { hit.Item.Selected = true; hit.Item.Focused = true; }
+                Invalidate();
+            }
         }
         protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e) {
             using (Brush brush = new SolidBrush(HeaderColor)) e.Graphics.FillRectangle(brush, e.Bounds);
@@ -697,7 +724,7 @@ function Show-ExecutableSelectionForm {
     $colors = $Global:CurrentTheme
     $sourcePath = $filePathFromQB
     $rankedFiles = @($FoundExecutables | Sort-Object @{ Expression = { (Get-RunnableRank $_ $RootFolder).Score }; Descending = $true }, FullName)
-    $selectionState = @{ SelectedPath = ''; LoadingPreference = $false; LastError = ''; IconTask = $null; Icons = @{}; AllFiles = $rankedFiles; Closing = $false; TorrentHash = $TorrentHash; TorrentRemoved = $false }
+    $selectionState = @{ SelectedPath = ''; LoadingPreference = $false; PreferenceDirty = $false; PreferredDirty = $false; LastError = ''; IconTask = $null; Icons = @{}; AllFiles = $rankedFiles; Closing = $false; TorrentHash = $TorrentHash; TorrentRemoved = $false }
     $form = New-LauncherForm; $form.Name = 'ExecutableSelectionForm'; $form.Text = $WindowTitle
     $form.Size = New-Object Drawing.Size(1000, 620); $form.MinimumSize = New-Object Drawing.Size(780, 500)
     $form.StartPosition = 'CenterScreen'; $form.AutoScaleMode = 'Dpi'; $form.Font = New-Object Drawing.Font('Segoe UI', 10)
@@ -809,24 +836,42 @@ function Show-ExecutableSelectionForm {
     $layoutRow = 0
     foreach ($control in @($header, $filterRow, $split, $launchRow, $buttons, $status)) { $layout.Controls.Add($control, 0, $layoutRow); $layoutRow++ }; $form.Controls.Add($layout)
     $savePreference = {
-        if ($selectionState.SelectedPath -and -not $selectionState.LoadingPreference) {
+        if ($selectionState.PreferenceDirty -and $selectionState.SelectedPath -and -not $selectionState.LoadingPreference) {
+            $selectionState.PreferenceDirty = $false
             [void](Set-FilePreference -Path $selectionState.SelectedPath -Preference @{ Arguments = $argumentsBox.Text; AsAdmin = [bool]$asAdmin.Checked })
         }
+        if ($selectionState.PreferredDirty -and $selectionState.SelectedPath) {
+            $selectionState.PreferredDirty = $false
+            [void](Set-FilePreference -Path $RootFolder -Preference @{ PreferredExecutable = $selectionState.SelectedPath })
+        }
     }.GetNewClosure()
-    $preferenceTimer = New-Object Windows.Forms.Timer; $preferenceTimer.Interval = 500
+    $preferenceTimer = New-Object Windows.Forms.Timer; $preferenceTimer.Interval = 350
     $preferenceTimer.Add_Tick({ $preferenceTimer.Stop(); & $savePreference }.GetNewClosure())
-    $changedPreference = { if (-not $selectionState.LoadingPreference) { $preferenceTimer.Stop(); $preferenceTimer.Start() } }.GetNewClosure()
+    $changedPreference = { if (-not $selectionState.LoadingPreference) { $selectionState.PreferenceDirty = $true; $preferenceTimer.Stop(); $preferenceTimer.Start() } }.GetNewClosure()
     $argumentsBox.Add_TextChanged($changedPreference); $asAdmin.Add_CheckedChanged($changedPreference)
     $asAdmin.Add_CheckedChanged({ $buttonMap.Run.Text = if ($asAdmin.Checked) { '&Run as admin' } else { '&Run' } }.GetNewClosure())
     $list.Add_SelectedIndexChanged({
         if (-not $list.SelectedItems.Count) { return }
-        $preferenceTimer.Stop(); & $savePreference
-        $selectionState.SelectedPath = [string]$list.SelectedItems[0].Tag
+        $nextPath = [string]$list.SelectedItems[0].Tag
+        if ($selectionState.SelectedPath -ceq $nextPath) { return }
+        $preferenceTimer.Stop()
+        if ($selectionState.PreferenceDirty -and $selectionState.SelectedPath) {
+            $selectionState.PreferenceDirty = $false
+            [void](Set-FilePreference -Path $selectionState.SelectedPath -Preference @{ Arguments = $argumentsBox.Text; AsAdmin = [bool]$asAdmin.Checked })
+        }
+        $selectionState.SelectedPath = $nextPath
         $preference = Get-FilePreference $selectionState.SelectedPath; $selectionState.LoadingPreference = $true
         $argumentsBox.Text = [string]$preference.Arguments
         $asAdmin.Checked = if ($preference.ContainsKey('AsAdmin')) { [bool]$preference.AsAdmin } else { [bool]$Global:UserSettings.DefaultAdmin }
         $selectionState.LoadingPreference = $false
-        [void](Set-FilePreference -Path $RootFolder -Preference @{ PreferredExecutable = $selectionState.SelectedPath })
+        $rootKey = Get-PreferencePathKey $RootFolder
+        $rootPreference = Get-FilePreference $RootFolder
+        if ($rootPreference.PreferredExecutable -cne $selectionState.SelectedPath) {
+            $rootPreference['PreferredExecutable'] = $selectionState.SelectedPath
+            $Global:UserSettings.FilePreferences[$rootKey] = $rootPreference
+            $selectionState.PreferredDirty = $true
+            $preferenceTimer.Start()
+        }
     }.GetNewClosure())
     $render = {
         $wanted = $selectionState.SelectedPath
@@ -866,7 +911,7 @@ function Show-ExecutableSelectionForm {
         } catch { $selectionState.LastError = $_.Exception.Message; Show-ThemedMessageBox -Message $selectionState.LastError -Title 'Shortcut name' -Icon Warning | Out-Null }
     }.GetNewClosure())
     $editLabel = { if ($list.SelectedItems.Count) { $list.BeginShortcutNameEdit($list.SelectedItems[0]) } }.GetNewClosure()
-    $list.Add_DoubleClick($editLabel); $buttonMap.ShortcutLabel.Add_Click($editLabel)
+    $buttonMap.ShortcutLabel.Add_Click($editLabel)
     $list.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq 'F2') { & $editLabel; $e.Handled = $true; $e.SuppressKeyPress = $true } }.GetNewClosure())
     $context = New-Object Windows.Forms.ContextMenuStrip; $context.ShowImageMargin = $false; $context.ForeColor = $colors.TextFore
     $context.Renderer = New-Object Windows.Forms.ToolStripProfessionalRenderer((New-Object QBitLauncher.MenuColors($colors.ControlBack, $colors.ButtonBack, $colors.Border)))
